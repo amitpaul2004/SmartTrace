@@ -18,6 +18,7 @@ const dispatchSchema = z.object({ retailerLoginId:z.string().trim().min(2), dest
 const priceSchema = z.object({ amount:z.number().positive(), quantity:z.number().int().nonnegative().optional() });
 const ingestSchema = z.object({ deviceId:z.string().trim().min(2).max(100), crateId:z.string().uuid(), temperature:z.number().min(-60).max(120).optional(), humidity:z.number().min(0).max(100).optional(), latitude:z.number().min(-90).max(90).optional(), longitude:z.number().min(-180).max(180).optional(), recordedAt:z.string().datetime().optional() }).refine(v => v.temperature !== undefined || v.humidity !== undefined || (v.latitude !== undefined && v.longitude !== undefined), 'Provide at least one sensor value or a complete GPS coordinate');
 const publicUser = { select: { id:true, loginId:true, name:true, role:true, farmer:{select:{farmName:true,location:true}}, retailer:{select:{businessName:true,location:true}} } } as const;
+const authUser = { select: { id:true, email:true, loginId:true, name:true, role:true, farmer:{select:{farmName:true,location:true}}, retailer:{select:{businessName:true,location:true}} } } as const;
 const traceParty = { select: { name:true, farmer:{select:{farmName:true,location:true}}, retailer:{select:{businessName:true,location:true}} } } as const;
 
 router.get('/health', (_req,res) => res.json({ status:'ok', service:'smarttrace-api' }));
@@ -34,7 +35,7 @@ router.post('/auth/register', asyncRoute(async (req,res) => {
     const loginId = `${prefix}-${randomBytes(5).toString('hex').toUpperCase()}`;
     try {
       user = await prisma.user.create({ data:{ email:data.email.toLowerCase(), loginId, phone:data.phone, passwordHash, name:data.name, role:data.role,
-    ...(data.role === 'FARMER' ? { farmer:{create:{farmName:data.farmName!,location:data.location}} } : { retailer:{create:{businessName:data.businessName!,location:data.location}} }) }, select:publicUser.select });
+    ...(data.role === 'FARMER' ? { farmer:{create:{farmName:data.farmName!,location:data.location}} } : { retailer:{create:{businessName:data.businessName!,location:data.location}} }) }, select:authUser.select });
       break;
     } catch (error) {
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002' || attempt === 2) throw error;
@@ -53,13 +54,13 @@ router.post('/auth/login', asyncRoute(async (req,res) => {
   const identifier = data.identifier.trim();
   const user = await prisma.user.findFirst({ where:{ OR:[{email:identifier.toLowerCase()},{loginId:{equals:identifier,mode:'insensitive'}}], active:true } });
   if (!user || !(await bcrypt.compare(data.password,user.passwordHash))) return res.status(401).json({error:'Invalid login ID/email or password'});
-  const details = await prisma.user.findUniqueOrThrow({where:{id:user.id},...publicUser});
+  const details = await prisma.user.findUniqueOrThrow({where:{id:user.id},...authUser});
   setSessionCookie(res,signToken(user));
   return res.json({user:details});
 }));
 
 router.get('/auth/me', authenticate, asyncRoute(async (req,res) => {
-  const user = await prisma.user.findUnique({where:{id:req.auth!.userId},...publicUser});
+  const user = await prisma.user.findUnique({where:{id:req.auth!.userId},...authUser});
   if (!user) return res.status(401).json({error:'Account no longer exists'});
   return res.json({user});
 }));
