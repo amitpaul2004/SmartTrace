@@ -69,10 +69,14 @@ For production, set WEB_ORIGIN, DATABASE_URL, JWT_SECRET, IOT_INGEST_TOKEN, and 
 
 The database is the source of truth for authenticated accounts, batches, crates, NFC assignments, shipments, stock, and prices. Browser local storage retains only a non-secret signed-in indicator; JWTs are stored in HttpOnly, same-site cookies. The customer trace endpoint is public and returns an allow-listed projection.
 
-The dashboard's historical temperature chart remains explicitly labeled DEMO DATA. No sensor, GPS, PN532, ESP8266, or ESP32 hardware is connected. /api/iot/readings accepts authenticated device posts and persists real readings, but must not be treated as a live feed until a device sends data. The current shared ingest token is a bootstrap mechanism; provision per-device credentials before production.
+## Phase 1 workflow
 
-## Verification and current boundary
+The farmer creates a batch from a saved farm profile and dispatches the assigned shipment. The retailer opens Incoming batches, checks Shipment details and confirms physical receipt. Stock and selling price edits save when the input loses focus. Public links use /trace/<UID>. The API returns only the tagged crate's shipment, selling prices and latest 500 records per telemetry stream. Background requests use ?refresh=1 to avoid recording additional scans.
 
-npm run build checks and builds the frontend and API. API health, weak-password rejection, unauthenticated administrator access, and unauthenticated IoT ingestion can be smoke-tested with a placeholder DATABASE_URL without a running PostgreSQL service. Account creation/login, relational persistence, and Farmer/Retailer workflows require a configured database and should be tested against that database after setup.
+Set VITE_REFRESH_MS before starting Vite or building the frontend. The default is 15000 ms with a 3000 ms minimum. Device activity is based on the last recorded GPS or sensor timestamp within five minutes. The charts use recorded data only. No physical NFC, GPS or sensor integration has been verified. A future PN532 adapter can pass ISO 14443A UID bytes to normalizeUid in server/nfc.ts before registering a tag. Provision per-device credentials before production.
 
-This workspace did not have a PostgreSQL URL or server available, so no database migration was applied and no database-backed accounts or workflow tests are claimed as completed.
+Run npm run db:generate and npm run db:deploy against the intended database before starting the API. The migrations scope selling prices by crate and enable row-level security. The Express API requires a trusted Prisma connection with table owner or BYPASSRLS permissions. Direct browser database access is intentionally blocked. Ambiguous historical selling prices stay batch-only.
+
+## Verification
+
+Run npm run build and npm test. The database-writing test is opt-in. Use an isolated migrated PostgreSQL database and set SMARTTRACE_WRITE_TEST=1 for npm test. Each run persists one batch with two separately tagged crates, shipments, stock, price and scan records, and disables the three new test accounts. It never clears existing tables.
