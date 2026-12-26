@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "test": "npm run build:server && node --test tests/workflow.test.mjs",
+    "test": "npm run build:server && node --experimental-strip-types --test tests/workflow.test.mjs tests/rfid.test.mjs",
     "dev": "vite",
     "dev:api": "npm run build:server && node dist-server/server/index.js",
     "build:server": "tsc -p tsconfig.server.json --noEmit false --outDir dist-server",

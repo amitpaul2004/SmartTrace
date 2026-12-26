@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { RfidReader } from './RfidReader';
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import {
   Activity,
@@ -1467,6 +1468,7 @@ function Nfc({
               </button>
             </div>
             <p>Each UID can be registered once and assigned to one crate.</p>
+            {!editing && <RfidReader onScan={setUid} />}
             <label>
               NFC Tag UID
               <input
