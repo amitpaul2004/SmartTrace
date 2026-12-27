@@ -13,6 +13,7 @@ export async function readTags(
   signal: AbortSignal,
   connected: () => void,
   onScan: (uid: string) => void,
+  onInvalid?: () => void,
 ) {
   const port = await serial.requestPort();
   if (signal.aborted) return;
@@ -41,6 +42,7 @@ export async function readTags(
         if (char === '\r' || char === '\n') {
           const match = /^RFID UID:\s*([\da-fA-F]{8}(?:[\da-fA-F]{6}){0,2})\s*$/.exec(line);
           if (match) onScan(match[1].toUpperCase());
+          else if (line.startsWith('RFID UID:')) onInvalid?.();
           line = '';
         } else if (line.length < 128) {
           line += char;

@@ -46,7 +46,47 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
+export interface RetailerChoice {
+  id: string;
+  loginId: string;
+  name: string;
+  retailer?: { businessName: string; location: string } | null;
+}
+export interface Card {
+  id: string;
+  uid: string;
+  status: 'ASSIGNED' | 'DEACTIVATED';
+  registeredAt: string;
+}
+export interface RetailerEntry extends RetailerChoice {
+  active: boolean;
+  retailer: (NonNullable<RetailerChoice['retailer']> & { publicToken: string; cards: Card[] }) | null;
+}
+export type Registration = {
+  origin: string;
+  destination: string;
+  quantity: number;
+  totalWeightKg: number;
+  retailerLoginId: string;
+  farmerPurchasePrice?: number;
+  crates: { quantity: number; weightKg: number }[];
+};
 export const api = {
+  adminRetailers: () => request<{ data: RetailerEntry[] }>('/admin/retailers'),
+  cards: () => request<{ data: (Card & { retailerId: string })[] }>('/admin/retailer-cards'),
+  registerCard: (retailerId: string, uid: string) =>
+    request('/admin/retailer-cards', { method: 'POST', body: JSON.stringify({ retailerId, uid }) }),
+  changeCard: (id: string, action: 'activate' | 'deactivate' | 'replace', uid?: string) =>
+    request('/admin/retailer-cards/' + id + '/' + action, {
+      method: action === 'replace' ? 'POST' : 'PATCH',
+      body: JSON.stringify({ uid }),
+    }),
+  resolveCard: (uid: string) =>
+    request<{ data: RetailerChoice }>('/retailers/resolve-nfc', {
+      method: 'POST',
+      body: JSON.stringify({ uid }),
+    }),
+  myCard: () => request<{ data: { publicToken: string; card: Card | null } }>('/retailer/card'),
   live: (code: string) =>
     request<{
       connected: boolean;
@@ -89,17 +129,13 @@ export const api = {
     }
   },
   batches: () => request<{ data: DbBatch[] }>('/batches'),
-  retailers: () =>
-    request<{
-      data: {
-        id: string;
-        loginId: string;
-        name: string;
-        retailer?: { businessName: string; location: string } | null;
-      }[];
-    }>('/retailers'),
-  createBatch: (data: Record<string, unknown>) =>
-    request<{ data: DbBatch }>('/batches', { method: 'POST', body: JSON.stringify(data) }),
+  retailers: () => request<{ data: RetailerChoice[] }>('/retailers'),
+  createBatch: (data: Registration, key: string) =>
+    request<{ data: DbBatch }>('/batches', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(data),
+    }),
   crates: () => request<{ data: DbCrate[] }>('/crates'),
   shipments: () => request<{ data: DbShipment[] }>('/shipments'),
   createShipment: (data: Record<string, unknown>) =>
@@ -123,8 +159,6 @@ export const api = {
     request<{ counts: Record<string, number>; devices: { id: string; last: number; recent: boolean }[] }>(
       '/admin/summary',
     ),
-  trace: (uid: string, refresh = false) =>
-    request<{ data: unknown }>(`/public/trace/${encodeURIComponent(uid)}${refresh ? '?refresh=1' : ''}`),
   readings: (crateId: string) => request(`/crates/${crateId}/readings`),
   latestReading: (crateId: string) => request(`/crates/${crateId}/readings/latest`),
   location: (crateId: string) => request(`/crates/${crateId}/location/latest`),
@@ -206,7 +240,7 @@ export interface DbShipment {
 }
 
 export function toFrontendBatch(batch: DbBatch, crate: DbCrate) {
-  const shipment = crate.shipments?.[0];
+  const shipment = crate.shipments?.find((s) => s.status !== 'CANCELLED');
   const locations = [...(crate.locations ?? [])].reverse();
   const retailer =
     shipment?.retailer?.retailer?.businessName ??
@@ -244,6 +278,7 @@ export function toFrontendBatch(batch: DbBatch, crate: DbCrate) {
     updated: shipment?.dispatchedAt ?? batch.createdAt,
     vehicle: shipment?.vehicle ?? 'Not dispatched',
     progress: status === 'Delivered' ? 100 : status === 'In transit' ? 50 : 0,
+    originalQuantity: crate.quantity,
     quantity: crate.stocks?.[0]?.quantity ?? crate.quantity,
     weight: Number(crate.weightKg),
     origin: batch.origin,

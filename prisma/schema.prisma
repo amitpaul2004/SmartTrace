@@ -28,6 +28,11 @@ enum ShipmentStatus {
   CANCELLED
 }
 
+enum NFCTagType {
+  CRATE
+  RETAILER
+}
+
 enum TagStatus {
   REGISTERED
   ASSIGNED
@@ -43,6 +48,8 @@ enum PriceStage {
 }
 
 model User {
+  registeredCards NFCTag[]
+  cardEvents CardEvent[]
   id              String         @id @default(uuid()) @db.Uuid
   email           String         @unique
   loginId         String         @unique
@@ -72,6 +79,8 @@ model Farmer {
 }
 
 model Retailer {
+  publicToken String @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  cards NFCTag[]
   id           String   @id @default(uuid()) @db.Uuid
   userId       String   @unique @db.Uuid
   businessName String
@@ -81,6 +90,10 @@ model Retailer {
 }
 
 model ChickenBatch {
+  submissionKey String?
+  submissionHash String?
+  @@unique([farmerId, submissionKey])
+  @@index([farmerId, submissionHash, createdAt])
   id            String         @id @default(uuid()) @db.Uuid
   batchCode     String         @unique
   farmerId      String         @db.Uuid
@@ -116,7 +129,24 @@ model Crate {
   scans     ScanHistory[]
 }
 
+model CardEvent {
+  id String @id @default(uuid()) @db.Uuid
+  tagId String @db.Uuid
+  actorId String @db.Uuid
+  action String
+  createdAt DateTime @default(now())
+  tag NFCTag @relation(fields:[tagId], references:[id], onDelete:Restrict)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@index([tagId, createdAt])
+}
+
 model NFCTag {
+  tagType NFCTagType @default(CRATE)
+  retailerId String? @db.Uuid
+  registeredById String? @db.Uuid
+  retailer Retailer? @relation(fields:[retailerId], references:[userId], onDelete:Restrict)
+  registeredBy User? @relation(fields:[registeredById], references:[id], onDelete:Restrict)
+  events CardEvent[]
   id            String        @id @default(uuid()) @db.Uuid
   uid           String        @unique
   crateId       String?       @unique @db.Uuid

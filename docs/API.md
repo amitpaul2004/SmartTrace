@@ -40,9 +40,11 @@ Farmer registration facts are immutable through retailer routes. Farmer purchase
 | POST | `/nfc` | Owning Farmer, Administrator | Register a unique UID and assign it to an untagged crate |
 | PATCH | `/nfc/:uid` | Owning Farmer, Administrator | Change UID while preserving its crate assignment |
 | PATCH | `/nfc/:uid/deactivate` | Owning Farmer, Administrator | Deactivate a tag; assignments cannot be transferred |
-| GET | `/public/trace/:uid` | Public | Record a scan and return an allow-listed batch, crate, retailer, price, shipment, sensor and GPS projection |
+| GET | `/public/trace/:uid` | Public | Resolve an assigned retailer card to `{publicToken}` or return a delivered legacy crate. Use `?refresh=1` to avoid recording another scan. |
+| GET | `/public/retailers/:token` | Public | Return an active retailer's public profile and delivered crates with positive stock at this retailer. |
+| GET | `/public/retailers/:token/crates/:code` | Public | Recheck the same eligibility for the public crate code and return its individual trace. |
 
-The public projection omits account IDs, login IDs, email addresses, and all password fields.
+Each response uses a `data` envelope and disables caching. Unknown or ineligible records return 404. The shared public limit is 120 requests per IP per minute per server instance (429). Only crate-specific customer selling prices are included. GPS timestamps must fall within the dispatch and receipt interval. Public responses omit internal IDs, private account fields, device IDs and purchase costs. Delivered legacy crate links remain readable after sell-out. See the [customer portal guide](RETAILER-NFC-STAGE-3.md).
 
 ## Sensor and GPS ingestion
 
@@ -73,3 +75,7 @@ At least a sensor value or a complete latitude/longitude pair is required. Repla
 
 Errors are JSON, typically `{ "error": "..." }`. Validation errors include a `details` array. Duplicate unique values return `409`; missing authentication returns `401`; insufficient role returns `403`.
 
+
+## Retailer NFC and multi-crate batches
+
+See [Stage 1 API contracts, migration preview and rollout status](RETAILER-NFC-STAGE-1.md). The retailer NFC migration is [deployed and verified](RETAILER-NFC-LIVE-VERIFICATION.md).

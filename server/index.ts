@@ -14,7 +14,7 @@ const app = express();
 const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
 app.disable('x-powered-by');
 app.use(helmet());
-app.use(cors({ origin, credentials:true, methods:['GET','POST','PATCH','OPTIONS'], allowedHeaders:['Content-Type','Authorization','X-Device-Token'] }));
+app.use(cors({ origin, credentials:true, methods:['GET','POST','PATCH','OPTIONS'], allowedHeaders:['Content-Type','Authorization','X-Device-Token','Idempotency-Key'] }));
 app.use(express.json({ limit:'128kb' }));
 app.use('/api/auth', rateLimit({ windowMs:15*60*1000, limit:30, standardHeaders:'draft-8', legacyHeaders:false }));
 app.use('/api',router);

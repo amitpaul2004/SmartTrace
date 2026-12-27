@@ -1,3 +1,5 @@
+import { BatchModal } from './BatchModal';
+import { RetailerCards, MyCard } from './RetailerCards';
 import { googleMapsUrl } from './maps';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RfidReader } from './RfidReader';
@@ -39,12 +41,14 @@ import {
   setSessionToken,
   toFrontendBatch,
   type ApiUser,
-  type DbBatch,
+  type Registration,
 } from './services/client';
 import './style.css';
+import './retailer.css';
 
 type Role = 'Farmer' | 'Retailer' | 'Administrator';
 type Batch = Crate & {
+  originalQuantity?: number;
   quantity: number;
   weight: number;
   origin: string;
@@ -68,6 +72,7 @@ type Batch = Crate & {
   farmLocation?: string;
 };
 
+const navClass = ({isActive}:{isActive:boolean}) => isActive ? 'nav selected' : 'nav';
 const interval = Math.max(3000, Number(import.meta.env.VITE_REFRESH_MS) || 15000);
 function useRecords(user: string, role: Role, set: React.Dispatch<React.SetStateAction<Batch[]>>) {
   const [message, status] = useState('Loading records...');
@@ -160,32 +165,19 @@ function App() {
       nav('/login');
     }
   };
-  const add = async (b: Batch) => {
-    try {
-      const created = await api.createBatch({
-        origin: b.origin,
-        quantity: b.quantity,
-        totalWeightKg: b.weight,
-        crateQuantity: b.quantity,
-        crateWeightKg: b.weight,
-        farmerPurchasePrice: b.purchasePrice ?? undefined,
-        retailerLoginId: b.retailerLoginId,
-        destination: b.destination,
-        nfcUid: b.nfc || undefined,
-      });
-      setBatches((rows) => [
+  const add = async (body: Registration, key: string) => {
+    const { data } = await api.createBatch(body, key);
+    const created = data.crates.map(
+      (crate) =>
         toFrontendBatch(
-          { ...created.data, farmer: { name: user, loginId: '', farmer: farmProfile ?? undefined } },
-          created.data.crates[0],
+          { ...data, farmer: { name: user, loginId: '', farmer: farmProfile ?? undefined } },
+          crate,
         ) as Batch,
-        ...rows.filter((x) => x.batch !== created.data.batchCode),
-      ]);
-      setModal(false);
-      nav('/shipments');
-      notify('Batch saved to database');
-    } catch (e) {
-      notify(e instanceof Error ? e.message : 'Unable to save batch');
-    }
+    );
+    setBatches((rows) => [...created, ...rows.filter((row) => row.batch !== data.batchCode)]);
+    setModal(false);
+    nav('/shipments');
+    notify('Batch saved with ' + created.length + ' shipment' + (created.length === 1 ? '' : 's'));
   };
   return (
     <Routes>
@@ -204,9 +196,6 @@ function App() {
         }
       />
       <Route path="/register" element={<Register />} />
-      <Route path="/trace/:tag" element={<PublicTrace />} />
-      <Route path="/trace-search" element={<PublicTrace />} />
-      <Route path="/trace-search/:tag" element={<PublicTrace />} />
       <Route
         path="*"
         element={
@@ -230,58 +219,81 @@ function App() {
                   </button>
                 </div>
                 <ProfileMenu user={user} role={role} logout={logout} />
-                <nav>
+                <nav onClick={() => setMenu(false)}>
                   <small>WORKSPACE</small>
-                  <NavLink to="/" end>
+                  <NavLink className={navClass} to="/" end>
                     <LayoutDashboard />
                     Overview
                   </NavLink>
-                  <NavLink to="/batches">
+                  <NavLink className={navClass} to="/batches">
                     <Box />
                     Chicken batches
                   </NavLink>
                   {role === 'Farmer' ? (
                     <>
-                      <NavLink to="/shipments">
+                      <NavLink
+                        className={navClass}
+                        to="/shipments"
+                      >
                         <Truck />
                         Shipments
                       </NavLink>
-                      <NavLink to="/monitoring">
+                      <NavLink
+                        className={navClass}
+                        to="/monitoring"
+                      >
                         <Activity />
                         IoT monitoring
                       </NavLink>
                     </>
                   ) : role === 'Administrator' ? (
-                    <NavLink to="/monitoring">
+                    <NavLink
+                      className={navClass}
+                      to="/monitoring"
+                    >
                       <Activity />
                       IoT monitoring
                     </NavLink>
                   ) : (
                     <>
-                      <NavLink to="/incoming">
+                      <NavLink
+                        className={navClass}
+                        to="/incoming"
+                      >
                         <ArrowDownLeft />
-                        Incoming batches
+                        Incoming crates
                       </NavLink>
-                      <NavLink to="/inventory">
+                      <NavLink
+                        className={navClass}
+                        to="/inventory"
+                      >
                         <ShoppingBag />
                         Inventory & prices
                       </NavLink>
                     </>
                   )}
-                  <NavLink to="/analytics">
+                  <NavLink className={navClass} to="/analytics">
                     <Activity />
                     Price analytics
                   </NavLink>
-                  <NavLink to="/nfc">
+                  {role === 'Administrator' && (
+                    <NavLink
+                      className={navClass}
+                      to="/retailer-nfc"
+                    >
+                      <Radio /> Retailer NFC
+                    </NavLink>
+                  )}
+                  <NavLink className={navClass} to="/nfc">
                     <Radio />
-                    NFC tags
+                    Crate NFC tags
                   </NavLink>
-                  <NavLink to="/trace">
+                  <NavLink className={navClass} to="/trace">
                     <ShieldCheck />
                     Customer portal
                   </NavLink>
                   {role === 'Administrator' && (
-                    <NavLink to="/admin">
+                    <NavLink className={navClass} to="/admin">
                       <ShieldCheck />
                       Platform admin
                     </NavLink>
@@ -307,7 +319,15 @@ function App() {
                   </button>
                   <div>
                     Workspace <span> / </span>
-                    <b>{location.pathname === '/' ? 'Overview' : location.pathname.slice(1)}</b>
+                    <b>
+                      {location.pathname === '/'
+                        ? 'Overview'
+                        : location.pathname.startsWith('/incoming/')
+                          ? 'Shipment details'
+                          : location.pathname === '/retailer-nfc'
+                            ? 'Retailer NFC'
+                            : location.pathname.slice(1)}
+                    </b>
                   </div>
                   <div className="topright">
                     <span className="demo">API SESSION</span>
@@ -419,6 +439,10 @@ function App() {
                     <Route
                       path="/monitoring"
                       element={role !== 'Retailer' ? <Monitoring batches={batches} /> : <AccessDenied />}
+                    />
+                    <Route
+                      path="/retailer-nfc"
+                      element={role === 'Administrator' ? <RetailerCards /> : <AccessDenied />}
                     />
                     <Route path="/analytics" element={<Analytics batches={batches} />} />
                     <Route
@@ -616,30 +640,34 @@ function Dashboard({
           ) : undefined
         }
       />
-      <div className="banner">
-        <Cloud />
-        <div>
-          <b>Database-connected workspace</b>
-          <span>
-            Accounts and supply-chain records are served by the API. Telemetry updates automatically.
-          </span>
+      {role === 'Retailer' ? (
+        <MyCard />
+      ) : (
+        <div className="banner">
+          <Cloud />
+          <div>
+            <b>Database-connected workspace</b>
+            <span>
+              Accounts and supply-chain records are served by the API. Telemetry updates automatically.
+            </span>
+          </div>
         </div>
-      </div>
+      )}
       <div className="stats">
         {(role === 'Farmer'
           ? [
               ['Registered batches', new Set(batches.map((b) => b.batch)).size, Box],
               ['In transit', active.length, Truck],
               ['Retailer received', delivered.length, PackageCheck],
-              ['Crates with NFC', batches.filter((b) => b.nfc).length, Radio],
+              ['Registered crates', batches.length, Box],
             ]
           : [
               [
-                'Incoming batches',
-                batches.filter((b) => !b.received && b.status === 'In transit').length,
+                'Incoming crates',
+                batches.filter((b) => !b.received && b.backendShipmentId).length,
                 ArrowDownLeft,
               ],
-              ['Received batches', delivered.length, PackageCheck],
+              ['Received crates', delivered.length, PackageCheck],
               [
                 'Available stock',
                 delivered.reduce((a, b) => a + b.quantity, 0).toLocaleString() + ' birds',
@@ -660,6 +688,36 @@ function Dashboard({
           </div>
         ))}
       </div>
+      {role === 'Retailer' && (
+        <div className="panel retailer-deliveries">
+          <div className="panelhead">
+            <div>
+              <h2>Incoming crates</h2>
+              <p>Each shipment is received separately.</p>
+            </div>
+            <NavLink to="/incoming">View incoming</NavLink>
+          </div>
+          {batches
+            .filter((b) => b.backendShipmentId && !b.received)
+            .map((b) => (
+              <NavLink className="historyrow" key={b.id} to={'/incoming/' + b.backendShipmentId}>
+                <div>
+                  <b>
+                    {b.batch} / {b.id}
+                  </b>
+                  <p>
+                    {b.shipmentCode} - {b.farmer}
+                  </p>
+                </div>
+                <span>
+                  {b.quantity} birds / {b.weight} kg
+                </span>
+                <Badge value={b.status === 'Registered' ? 'READY' : b.status} />
+              </NavLink>
+            ))}
+          {!batches.some((b) => b.backendShipmentId && !b.received) && <p>No pending deliveries.</p>}
+        </div>
+      )}
       <div className="grid">
         {(() => {
           const c = batches.find((b) => b.readings.some((r) => r.temp != null));
@@ -703,12 +761,12 @@ function Dashboard({
           </div>
           <NavLink to="/batches">View all →</NavLink>
         </div>
-        <BatchTable batches={batches.slice(0, 5)} />
+        <BatchTable batches={batches.slice(0, 5)} showPrices={role === 'Retailer'} />
       </div>
     </>
   );
 }
-function BatchTable({ batches }: { batches: Batch[] }) {
+function BatchTable({ batches, showPrices = false }: { batches: Batch[]; showPrices?: boolean }) {
   return (
     <div className="tablewrap">
       <table>
@@ -719,7 +777,8 @@ function BatchTable({ batches }: { batches: Batch[] }) {
             <th>RETAILER / DESTINATION</th>
             <th>QUANTITY</th>
             <th>STATUS</th>
-            <th>NFC TAG UID</th>
+            <th>WEIGHT</th>
+            {showPrices && <th>SELLING PRICE</th>}
           </tr>
         </thead>
         <tbody>
@@ -738,11 +797,15 @@ function BatchTable({ batches }: { batches: Batch[] }) {
                 {b.retailer}
                 <small>{b.destination}</small>
               </td>
-              <td>{b.quantity.toLocaleString()} birds</td>
+              <td>
+                {(b.originalQuantity ?? b.quantity).toLocaleString()} birds
+                {b.received && <small>{b.quantity} available</small>}
+              </td>
               <td>
                 <Badge value={b.shipmentCode && b.status === 'Registered' ? 'READY' : b.status} />
               </td>
-              <td>{b.nfc || '—'}</td>
+              <td>{b.weight} kg</td>
+              {showPrices && <td>{b.price === null ? 'Not priced' : `INR ${b.price}/kg`}</td>}
             </tr>
           ))}
         </tbody>
@@ -761,7 +824,7 @@ function BatchList({ batches, role, onAdd }: { batches: Batch[]; role: Role; onA
       <Head
         eyebrow="BATCH MANAGEMENT"
         title="Chicken batches"
-        desc="Follow crate identity, farm origin, NFC tag and delivery status."
+        desc="Follow each crate, its retailer and delivery status."
         action={
           role === 'Farmer' ? (
             <Button primary onClick={onAdd}>
@@ -850,7 +913,7 @@ function Shipments({
               </span>
               {b.status === 'Registered' ? (
                 <button className="btn primary" onClick={() => void dispatch(b)}>
-                  <Truck /> Dispatch batch
+                  <Truck /> Dispatch crate
                 </button>
               ) : (
                 <Badge value="In transit" />
@@ -873,14 +936,17 @@ function Incoming({
 }) {
   const { shipment } = useParams();
   const incoming = batches.filter((b) =>
-    shipment ? b.backendShipmentId === shipment : b.status === 'In transit' && !b.received,
+    shipment ? b.backendShipmentId === shipment : !!b.backendShipmentId && !b.received,
   );
+  const [receiving, setReceiving] = useState(false);
   const receive = async (b: Batch) => {
+    if (receiving) return;
     if (!b.backendShipmentId) {
       notify('No active database shipment is linked to this crate.');
       return;
     }
     try {
+      setReceiving(true);
       await api.receive(b.backendShipmentId);
       set((v) =>
         v.map((x) =>
@@ -897,14 +963,16 @@ function Incoming({
       notify('Delivery receipt saved');
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Could not confirm delivery');
+    } finally {
+      setReceiving(false);
     }
   };
   return (
     <>
       <Head
         eyebrow="RETAILER OPERATIONS"
-        title="Incoming batches"
-        desc="Review dispatch details and confirm the batches you have received."
+        title="Incoming crates"
+        desc="Review assigned crates and confirm each delivery after dispatch."
       />
       <div className="grid incoming-grid">
         {incoming.map((b) => (
@@ -929,7 +997,7 @@ function Incoming({
                 Crate<b>{b.id}</b>
               </span>
               <span>
-                NFC UID<b>{b.nfc || 'Unassigned'}</b>
+                Shipment status<b>{b.status === 'Registered' ? 'Ready for dispatch' : b.status}</b>
               </span>
               <span>
                 Origin<b>{b.origin}</b>
@@ -941,19 +1009,22 @@ function Incoming({
                 </b>
               </span>
               <span>
-                Dispatch date<b>{b.dispatchDate}</b>
+                Dispatch date
+                <b>
+                  {b.status === 'Registered' ? 'Not dispatched' : new Date(b.dispatchDate).toLocaleString()}
+                </b>
               </span>
               <span>
-                Vehicle<b>{b.vehicle}</b>
+                Vehicle<b>{b.vehicle === 'Not dispatched' ? 'Not recorded' : b.vehicle}</b>
               </span>
             </div>
             {shipment ? (
               <>
                 <Link to="/incoming">All incoming shipments</Link>
                 {b.status === 'In transit' && (
-                  <Button primary onClick={() => void receive(b)}>
-                    <PackageCheck /> Confirm physical receipt
-                  </Button>
+                  <button className="btn primary" disabled={receiving} onClick={() => void receive(b)}>
+                    <PackageCheck /> {receiving ? 'Receiving...' : 'Confirm physical receipt'}
+                  </button>
                 )}
               </>
             ) : (
@@ -1047,6 +1118,7 @@ function Inventory({
               <tr>
                 <th>BATCH / CRATE</th>
                 <th>FARM / ORIGIN</th>
+                <th>ORIGINAL / WEIGHT</th>
                 <th>STOCK · BIRDS</th>
                 <th>FARM PURCHASE ₹/KG</th>
                 <th>SELLING PRICE ₹/KG</th>
@@ -1063,6 +1135,9 @@ function Inventory({
                   <td>
                     {b.farmer}
                     <small>{b.origin}</small>
+                  </td>
+                  <td>
+                    {b.originalQuantity ?? b.quantity} birds<small>{b.weight} kg</small>
                   </td>
                   <td>
                     <input
@@ -1239,7 +1314,7 @@ function Monitoring({ batches }: { batches: Batch[] }) {
       <Head
         eyebrow="IOT MONITORING"
         title="Crate telemetry"
-        desc="Temperature, humidity and GPS history attached to the NFC identified crate."
+        desc="Temperature, humidity and GPS history for the selected crate."
         action={
           <select value={c.id} onChange={(e) => setId(e.target.value)}>
             {tracked.map((x) => (
@@ -1367,7 +1442,10 @@ function Analytics({ batches }: { batches: Batch[] }) {
                 .filter((b) => b.purchasePrice !== null || b.prices.length)
                 .map((b) => (
                   <tr key={b.id}>
-                    <td>{b.batch}</td>
+                    <td>
+                      {b.batch}
+                      <small>{b.id}</small>
+                    </td>
                     <td>{b.retailer}</td>
                     <td>{b.purchasePrice === null ? 'Not recorded' : `₹${b.purchasePrice}`}</td>
                     <td>{b.price === null ? 'Not recorded' : `₹${b.price}`}</td>
@@ -1606,7 +1684,7 @@ function TraceIndex({ batches }: { batches: Batch[] }) {
       <Head
         eyebrow="PUBLIC TRACEABILITY"
         title="Customer trace portal"
-        desc="Share a crate NFC trace URL, or let a customer search by its tag UID."
+        desc="Scan a retailer card or look up a delivered crate by its tag UID."
         action={
           <Link className="btn" to="/trace-search">
             Search by NFC UID
@@ -1636,249 +1714,6 @@ function TraceIndex({ batches }: { batches: Batch[] }) {
         )}
       </div>
     </>
-  );
-}
-function PublicTrace() {
-  const { tag = '' } = useParams();
-  const [q, setQ] = useState(tag),
-    [record, setRecord] = useState<Batch | null>(null),
-    [error, setError] = useState(''),
-    [loading, setLoading] = useState(false);
-  const version = useRef(0);
-  const nav = useNavigate();
-  const lookup = async (value: string, refresh = false) => {
-    const uid = value.trim();
-    if (!uid) {
-      setRecord(null);
-      return;
-    }
-    const current = ++version.current;
-    if (!refresh) {
-      setLoading(true);
-      setRecord(null);
-    }
-    setError('');
-    try {
-      const response = (await api.trace(uid, refresh)) as { data: any };
-      if (current !== version.current) return;
-      const d = response.data,
-        b = d.batch,
-        c = d.crate,
-        s = d.shipments?.[0],
-        prices = (d.prices || [])
-          .filter((x: any) => x.stage === 'CUSTOMER_SELLING')
-          .map((x: any) => ({ value: Number(x.amount), at: x.createdAt })),
-        gps = d.gps || [],
-        readings = (d.sensors || []).map((x: any, i: number) => ({
-          time: new Date(x.recordedAt).toLocaleString(),
-          temp: x.temperature == null ? null : Number(x.temperature),
-          humidity: x.humidity == null ? null : Number(x.humidity),
-        }));
-      setRecord({
-        id: c.crateCode,
-        batch: b.batchCode,
-        farm: d.farmer?.farm?.farmName ?? d.farmer?.name ?? 'Farm',
-        destination: s?.destination ?? 'Retailer pending',
-        retailer: s?.retailer?.business?.businessName ?? s?.retailer?.name ?? 'Retailer pending',
-        status:
-          b.status === 'DELIVERED' ? 'Delivered' : b.status === 'IN_TRANSIT' ? 'In transit' : 'Registered',
-        nfc: d.tag.uid,
-        temp: readings.at(-1)?.temp ?? null,
-        humidity: readings.at(-1)?.humidity ?? null,
-        device: 'Device telemetry',
-        updated: readings.at(-1)?.time ?? 'No readings',
-        vehicle: s?.vehicle ?? 'Not recorded',
-        progress: b.status === 'DELIVERED' ? 100 : b.status === 'IN_TRANSIT' ? 50 : 0,
-        quantity: c.quantity,
-        weight: Number(c.weightKg),
-        origin: b.origin,
-        farmer: d.farmer?.farm?.farmName ?? d.farmer?.name ?? 'Farmer',
-        dispatchDate: s?.dispatchedAt ?? 'Not dispatched',
-        received: b.status === 'DELIVERED',
-        price: prices.at(-1)?.value ?? null,
-        purchasePrice: null,
-        prices,
-        readings,
-        gps: gps.map((g: any) => ({
-          manual: g.manual,
-          lat: g.latitude,
-          lng: g.longitude,
-          time: g.recordedAt,
-        })),
-        history: [
-          'Batch registered - ' + new Date(b.createdAt).toLocaleDateString(),
-          ...(s
-            ? [
-                'Shipment ' +
-                  s.shipmentCode +
-                  ' ' +
-                  s.status.toLowerCase().replaceAll('_', ' ') +
-                  ' - ' +
-                  s.destination,
-              ]
-            : []),
-        ],
-      });
-    } catch (e) {
-      if (current !== version.current) return;
-      setRecord(null);
-      setError(
-        e instanceof TypeError
-          ? 'Offline or API unavailable. Retrying automatically.'
-          : e instanceof Error
-            ? e.message
-            : 'Trace lookup failed',
-      );
-    } finally {
-      if (current === version.current) setLoading(false);
-    }
-  };
-  useEffect(() => {
-    setQ(tag);
-    setRecord(null);
-    setError('');
-    if (!tag) return;
-    let busy = false;
-    async function run(refresh: boolean) {
-      if (busy) return;
-      busy = true;
-      try {
-        await lookup(tag, refresh);
-      } finally {
-        busy = false;
-      }
-    }
-    void run(false);
-    const timer = setInterval(() => {
-      if (!document.hidden) void run(true);
-    }, interval);
-    return () => {
-      version.current++;
-      clearInterval(timer);
-    };
-  }, [tag]);
-  const c = record;
-  return (
-    <div className="trace">
-      <NavLink to="/" className="tracebrand">
-        <Leaf /> SMARTTRACE
-      </NavLink>
-      <div className="tracehero">
-        <span>CHICKEN TRACEABILITY</span>
-        <h1>From farm to your table.</h1>
-        <p>Scan a crate tag or enter its NFC UID to explore the recorded journey.</p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (q.trim() === tag) void lookup(tag);
-            else if (q.trim()) nav('/trace/' + encodeURIComponent(q.trim()));
-          }}
-        >
-          <Radio />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Enter NFC tag UID" />
-          <button disabled={loading}>
-            {loading ? 'Loading...' : 'Trace crate'} <ArrowRight />
-          </button>
-        </form>
-        <small>Trace data is retrieved from the SmartTrace database.</small>
-        {error && <p className="form-error">{error}</p>}
-      </div>
-      {c ? (
-        <>
-          <div className="banner">
-            <ShieldCheck />
-            <div>
-              <b>Trace record - {c.batch}</b>
-              <span>
-                {c.farmer} - {c.origin} - {c.id} - NFC {c.nfc}
-              </span>
-            </div>
-            <Badge value={c.status} />
-          </div>
-          <div className="stats three">
-            {[
-              ['Farm', c.farm],
-              ['Retailer', c.retailer],
-              ['Quantity', c.quantity + ' birds, ' + c.weight + ' kg'],
-              ['Dispatch', c.dispatchDate],
-              ['Selling price', c.price === null ? 'Not recorded' : 'INR ' + c.price + '/kg'],
-              ['Sensor readings', String(c.readings.length)],
-            ].map(([a, b]) => (
-              <div className="stat" key={a}>
-                <div>{a}</div>
-                <b className="stattext">{b}</b>
-                <small>Recorded database information</small>
-              </div>
-            ))}
-          </div>
-          <div className="panel">
-            <h2>Journey history</h2>
-            {c.history.map((h, i) => (
-              <div className="historyrow" key={i}>
-                <span>
-                  <PackageCheck /> {h}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div className="grid trace-bottom">
-            <div className="panel">
-              <h2>Temperature and humidity history</h2>
-              {c.readings.length ? (
-                <div className="chartbox">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={c.readings}>
-                      <CartesianGrid stroke="var(--line)" />
-                      <XAxis dataKey="time" />
-                      <YAxis />
-                      <Tooltip />
-                      <Area dataKey="temp" name="Temperature C" stroke="#5fd4a0" fill="#5fd4a033" />
-                      <Area dataKey="humidity" name="Humidity %" stroke="#72ade4" fill="transparent" />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
-                <div className="empty">No sensor readings have been received for this crate.</div>
-              )}
-            </div>
-            <div className="panel">
-              <h2>Actual price history</h2>
-              {c.prices.map((p, i) => (
-                <div className="historyrow" key={i}>
-                  <b>INR {p.value}/kg</b>
-                  <small>{new Date(p.at).toLocaleString()}</small>
-                </div>
-              ))}
-              {!c.prices.length && <div className="empty">No selling price recorded.</div>}
-              <p className="subtle">No future estimate is available without sufficient historical data.</p>
-            </div>
-          </div>
-          <div className="panel simple">
-            <h2>GPS records</h2>
-            {(c.gps || []).map((r, i) => (
-              <div className="historyrow" key={i}>
-                <GpsLocation point={r} digits={5} />
-                <small>
-                  {r.manual ? 'Manual' : 'Automatic'} | {r.time}
-                </small>
-              </div>
-            ))}
-            {!c.gps?.length && <p>No GPS records received.</p>}
-          </div>
-        </>
-      ) : (
-        !loading &&
-        !error && (
-          <div className="panel empty">
-            {tag ? 'No trace record found for that UID.' : 'Enter the NFC UID to view its trace record.'}
-          </div>
-        )
-      )}
-      <p className="tracefooter">
-        Sensor and GPS information appears only after a device sends data. No hardware is connected by this
-        API.
-      </p>
-    </div>
   );
 }
 function Login({ onLogin }: { onLogin: (user: ApiUser) => void }) {
@@ -2276,233 +2111,6 @@ function FarmerProfile({ onSaved }: { onSaved: (p: { farmName: string; location:
         )}
       </form>
     </>
-  );
-}
-function BatchModal({
-  close,
-  save,
-  profile,
-}: {
-  close: () => void;
-  save: (batch: Batch) => void;
-  profile: { farmName: string; location: string } | null;
-}) {
-  const [form, setForm] = useState({
-      origin: '',
-      quantity: '',
-      weight: '',
-      destination: '',
-      retailerLoginId: '',
-      price: '',
-      nfc: '',
-    }),
-    [error, setError] = useState(''),
-    [retailers, setRetailers] = useState<
-      {
-        id: string;
-        loginId: string;
-        name: string;
-        retailer?: { businessName: string; location: string } | null;
-      }[]
-    >([]),
-    [retailerLoaded, setRetailerLoaded] = useState(false),
-    [retailerError, setRetailerError] = useState('');
-  useEffect(() => {
-    api
-      .retailers()
-      .then((r) => setRetailers(r.data))
-      .catch((e) => setRetailerError(e.message))
-      .finally(() => setRetailerLoaded(true));
-  }, []);
-  const [saving, setSaving] = useState(false);
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-    setError('');
-    if (!profile?.farmName.trim() || !profile.location.trim()) {
-      setError('Save your farm name and location on the Farmer Profile page before registering a batch.');
-      return;
-    }
-    const quantity = Number(form.quantity),
-      weight = Number(form.weight),
-      price = form.price ? Number(form.price) : null;
-    if (!Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(weight) || weight <= 0) {
-      setError('Enter a positive whole bird quantity and a positive total weight.');
-      return;
-    }
-    if (price !== null && (!Number.isFinite(price) || price <= 0)) {
-      setError('Farmer purchase price must be greater than zero.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await save({
-        id: '',
-        batch: '',
-        farm: `${profile.farmName}, ${profile.location}`,
-        farmer: profile.farmName,
-        farmLocation: profile.location,
-        origin: form.origin,
-        destination: form.destination,
-        retailer: form.destination,
-        retailerLoginId: form.retailerLoginId,
-        status: 'Registered',
-        nfc: form.nfc.trim().toUpperCase(),
-        temp: null,
-        humidity: null,
-        device: 'Pending',
-        updated: 'Just now',
-        vehicle: 'Not dispatched',
-        progress: 0,
-        quantity,
-        weight,
-        dispatchDate: 'Not dispatched',
-        received: false,
-        price: null,
-        purchasePrice: price,
-        prices: [],
-        readings: [],
-        nfcActive: Boolean(form.nfc.trim()),
-        nfcScans: [],
-        history: ['Batch registered by farmer'],
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <div className="backdrop">
-      <form className="modal" onSubmit={submit}>
-        <div className="modalhead">
-          <div>
-            <small className="eyebrow">FARMER WORKSPACE</small>
-            <h2>Register chicken batch</h2>
-          </div>
-          <button type="button" onClick={close}>
-            <X />
-          </button>
-        </div>
-        <p>
-          Batch, crate and shipment IDs are generated automatically. Farm details use your verified profile.
-        </p>
-        {profile?.farmName && profile.location ? (
-          <div className="verified-profile">
-            <b>{profile.farmName}</b>
-            <span>{profile.location}</span>
-            <NavLink to="/profile" onClick={close}>
-              Edit profile
-            </NavLink>
-          </div>
-        ) : (
-          <div className="form-error">
-            Farm profile is incomplete. Save your farm details on the{' '}
-            <NavLink to="/profile" onClick={close}>
-              Farmer Profile
-            </NavLink>{' '}
-            page first.
-          </div>
-        )}
-        <label>
-          Chicken origin
-          <input
-            required
-            minLength={2}
-            value={form.origin}
-            onChange={(e) => setForm({ ...form, origin: e.target.value })}
-            placeholder="Country / region"
-          />
-        </label>
-        <div className="form-row">
-          <label>
-            Quantity (birds)
-            <input
-              required
-              type="number"
-              min="1"
-              step="1"
-              value={form.quantity}
-              onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-              placeholder="e.g. 240"
-            />
-          </label>
-          <label>
-            Total weight (kg)
-            <input
-              required
-              type="number"
-              min="0.001"
-              step="0.001"
-              value={form.weight}
-              onChange={(e) => setForm({ ...form, weight: e.target.value })}
-              placeholder="e.g. 480"
-            />
-          </label>
-        </div>
-        <label>
-          Retailer
-          <select
-            required
-            value={form.retailerLoginId}
-            onChange={(e) => setForm({ ...form, retailerLoginId: e.target.value })}
-          >
-            <option value="">
-              {retailerError
-                ? 'Could not load retailers'
-                : retailers.length
-                  ? 'Choose a retailer'
-                  : retailerLoaded
-                    ? 'No registered retailers'
-                    : 'Loading retailers...'}
-            </option>
-            {retailers.map((r) => (
-              <option key={r.id} value={r.loginId}>
-                {r.retailer?.businessName ?? r.name} · {r.loginId}
-              </option>
-            ))}
-          </select>
-          {retailerError && <small className="form-error">{retailerError}</small>}
-        </label>
-        <label>
-          Delivery destination
-          <input
-            required
-            minLength={2}
-            value={form.destination}
-            onChange={(e) => setForm({ ...form, destination: e.target.value })}
-            placeholder="Delivery location"
-          />
-        </label>
-        <label>
-          Farmer purchase price (₹/kg), optional
-          <input
-            type="number"
-            min="0.01"
-            step="0.01"
-            value={form.price}
-            onChange={(e) => setForm({ ...form, price: e.target.value })}
-            placeholder="Agreed actual price"
-          />
-        </label>
-        <label>
-          NFC tag UID, optional
-          <input
-            value={form.nfc}
-            onChange={(e) => setForm({ ...form, nfc: e.target.value })}
-            placeholder="Leave empty to assign later"
-          />
-        </label>
-        {error && <p className="form-error">{error}</p>}
-        <div className="modalactions">
-          <Button onClick={close}>Cancel</Button>
-          <button
-            disabled={saving || !profile?.farmName || !profile.location || !retailers.length}
-            className="btn primary"
-          >
-            <Plus /> Create batch
-          </button>
-        </div>
-      </form>
-    </div>
   );
 }
 export default App;

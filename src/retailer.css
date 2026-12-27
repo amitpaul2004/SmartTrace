@@ -1,0 +1,334 @@
+.stage-dialog {
+  margin: auto;
+  width: min(560px, calc(100vw - 24px));
+  max-height: 92dvh;
+  color: var(--text);
+  overscroll-behavior: contain;
+}
+.stage-dialog::backdrop {
+  background: #030a0bc2;
+  backdrop-filter: blur(3px);
+}
+body:has(.stage-dialog[open]) {
+  overflow: hidden;
+}
+.stage-dialog .modalhead {
+  margin-bottom: 16px;
+}
+.stage-dialog fieldset,
+.stage-dialog label,
+.public-url,
+.own-card > * {
+  min-width: 0;
+}
+.stage-dialog select,
+.registry-toolbar input,
+.public-url input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 10px;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  font-size: 12px;
+}
+.stage-dialog select {
+  margin-top: 6px;
+}
+.stage-dialog .btn,
+.registry .btn,
+.own-card .btn {
+  justify-content: center;
+  flex: none;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.registry-toolbar,
+.card-actions,
+.public-url > div,
+.crate-heading,
+.own-card h2,
+.registry-toolbar label,
+.choose-method {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.registry-toolbar,
+.crate-heading {
+  justify-content: space-between;
+}
+.registry-toolbar label {
+  position: relative;
+  flex: 1;
+  max-width: 430px;
+}
+.registry-toolbar label svg {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+}
+.registry-toolbar input {
+  padding-left: 34px;
+}
+.registry-toolbar {
+  padding-bottom: 14px;
+}
+.registry-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(150px, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  border-top: 1px solid var(--line);
+  padding: 18px 0;
+  overflow-wrap: anywhere;
+}
+.registry-row:last-child {
+  padding-bottom: 0;
+}
+.registry-row p,
+.public-url,
+.ret-details dt,
+.own-card,
+.scan-box,
+.registry-row details {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.registry-row p {
+  margin: 0;
+}
+.registry-row code {
+  display: block;
+  font-size: 12px;
+  margin-top: 5px;
+  color: var(--text);
+}
+.registry-row details {
+  grid-column: 1/-1;
+}
+.registry-row summary,
+.registry [role='status'],
+.scan-ok,
+.public-url small {
+  color: var(--green);
+  cursor: pointer;
+}
+.registry-row details[open] summary {
+  margin-bottom: 8px;
+}
+.public-url > div {
+  margin-top: 6px;
+}
+.public-url input {
+  height: 35px;
+}
+.own-card {
+  margin-bottom: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: 16px;
+}
+.own-card h2,
+.own-card code {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.own-card h2 svg {
+  color: var(--green);
+}
+.own-card h2 {
+  margin-bottom: 10px;
+}
+.registry-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ret-details,
+.scan-box,
+.batch-totals {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.ret-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.ret-details dt {
+  font-size: 10px;
+}
+.ret-details dd,
+.crate-heading {
+  font-size: 13px;
+  font-weight: 600;
+}
+.choose-method {
+  margin-top: 16px;
+}
+.choose-method .btn {
+  flex: 1;
+  padding: 6px;
+  line-height: 1.4;
+}
+.choose-method .btn[aria-pressed='true'],
+.batch-totals {
+  background: color-mix(in srgb, var(--green) 8%, var(--card));
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 50%, var(--line));
+}
+.scan-box .subtle {
+  margin: 6px 0;
+}
+.scan-box code {
+  color: var(--text);
+}
+.crate-heading {
+  margin: 18px 0 6px;
+}
+.crate-line {
+  display: grid;
+  grid-template-columns: 64px repeat(2, minmax(0, 1fr)) 38px;
+  gap: 10px;
+  align-items: end;
+  padding: 8px 0;
+  font-size: 12px;
+}
+.crate-line b {
+  line-height: 37px;
+}
+.crate-line .btn {
+  height: 37px;
+  padding: 0;
+}
+.stage-dialog .crate-line label {
+  margin: 0;
+}
+.batch-totals {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: right;
+}
+.stage-dialog .form-error,
+.registry [role='alert'] {
+  color: #ef826f;
+  font-size: 12px;
+}
+.stage-dialog .subtle {
+  margin-top: 6px;
+}
+.stage-dialog .verified-profile {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 960px) {
+  .registry-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .card-actions {
+    grid-column: 1/-1;
+  }
+  .own-card {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .registry-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .registry-row code {
+    display: inline;
+    margin-left: 7px;
+  }
+  .registry-stats {
+    gap: 6px;
+  }
+  .registry-stats .stat {
+    padding: 10px 8px;
+    min-height: 0;
+  }
+  .registry-stats .stat > div {
+    min-height: 32px;
+  }
+  .registry-stats .stat svg {
+    display: none;
+  }
+  .registry-toolbar .btn {
+    padding: 0 8px;
+  }
+  .stage-dialog {
+    padding: 15px;
+  }
+  .stage-dialog .form-row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .crate-line {
+    grid-template-columns: 48px repeat(2, minmax(0, 1fr)) 30px;
+    gap: 6px;
+  }
+  .crate-line b {
+    font-size: 11px;
+  }
+  .stage-dialog .crate-line label {
+    font-size: 10px;
+  }
+  .stage-dialog .crate-line input {
+    padding: 0 5px;
+  }
+  .choose-method .btn {
+    font-size: 10px;
+  }
+}
+
+.retailer-deliveries {
+  margin-bottom: 16px;
+}
+.retailer-deliveries .historyrow {
+  overflow-wrap: anywhere;
+}
+.retailer-deliveries .historyrow p {
+  color: var(--muted);
+  margin: 5px 0 0;
+}
+.retailer-deliveries .historyrow:hover b {
+  color: var(--green);
+}
+.stage-dialog h2,
+.registry-row h2,
+.own-card h2,
+.shell .pagehead h1,
+.shell .stat > b,
+.shell .panel h2 {
+  font-family: Manrope, 'DM Sans', sans-serif;
+}
+@media (min-width: 900px) {
+  .stage-dialog:has(.batch-form) {
+    width: min(980px, 95vw);
+  }
+  .batch-form fieldset {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
+  .batch-form fieldset > div + div {
+    border-left: 1px solid var(--line);
+    padding-left: 24px;
+  }
+  .batch-form .crate-heading {
+    margin-top: 0;
+  }
+}
+
+.public-url>button{margin-top:8px}.retailer-qr{display:grid;justify-items:start;gap:8px;margin-top:10px}.retailer-qr svg{max-width:100%;height:auto}

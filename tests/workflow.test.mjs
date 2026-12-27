@@ -1,3 +1,4 @@
+import { checkStageOne } from './retailer-nfc.mjs';
 import 'dotenv/config';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,16 +44,20 @@ test(
       }
     });
     const uid = 'QA-' + randomUUID().slice(0, 12).toUpperCase();
-    async function call(session, path, body, status = body ? 201 : 200, method = body ? 'POST' : 'GET') {
+    async function call(session, path, body, status = body ? 201 : 200, method = body ? 'POST' : 'GET', key) {
       const response = await fetch('http://127.0.0.1:' + server.address().port + '/api' + path, {
         method,
-        headers: { cookie: session?.cookie ?? '', 'content-type': 'application/json' },
+        headers: {
+          ...(key ? { 'Idempotency-Key': key } : {}),
+          cookie: session?.cookie ?? '',
+          'content-type': 'application/json',
+        },
         body: JSON.stringify(body),
       });
       const json = await response.json();
       assert.equal(
-        response.status,
-        status,
+        Array.isArray(status) ? status.includes(response.status) : response.status,
+        Array.isArray(status) ? true : status,
         method + ' ' + path + ' returned ' + response.status + ' ' + (json.error ?? ''),
       );
       if (path === '/auth/login')
@@ -200,7 +205,44 @@ test(
     );
     await call(farmer, path + '/dispatch', {}, 404);
     await call(other, path + '/receive', {}, 404);
+    const catalogue = '/public/retailers/' + (await call(shop, '/retailer/card')).publicToken;
+    const otherCatalogue = '/public/retailers/' + (await call(other, '/retailer/card')).publicToken;
+    const publicCrate = '/crates/' + crate.crateCode;
+    await call(null, '/public/trace/' + uid, undefined, 404);
+    assert.equal((await call(null, catalogue)).crates.length, 0);
+    await call(null, catalogue + publicCrate, undefined, 404);
+    const journey = { ...device, latitude: 23.1234567, longitude: 88.7654321 };
+    await db.gPSLocation.createMany({
+      data: [
+        { ...journey, recordedAt: new Date() },
+        { ...journey, manual: true, recordedAt: new Date(Date.now() + 1) },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
     await call(shop, path + '/receive', {}, 200);
+    await db.gPSLocation.create({
+      data: { ...journey, latitude: 55, recordedAt: new Date(Date.now() + 1000) },
+    });
+    await t.test('Retailer catalogue restricts stock, ownership, GPS bounds and private fields', async () => {
+      const listing = await call(null, catalogue);
+      assert.deepEqual(
+        listing.crates.map((c) => c.crateCode),
+        [crate.crateCode],
+      );
+      assert.equal(listing.crates[0].available, 6);
+      const detail = await call(null, catalogue + publicCrate);
+      assert.deepEqual(
+        detail.gps.map((g) => g.manual),
+        [false, true],
+      );
+      assert.equal(detail.prices.length, 0);
+      assert.doesNotMatch(
+        JSON.stringify([listing, detail]),
+        /deviceId|requestId|email|loginId|phone|password|actorId|FARMER_PURCHASE|RETAILER_PURCHASE|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+      );
+      await call(null, otherCatalogue + publicCrate, undefined, 404);
+      await call(null, '/public/retailers/not-a-token', undefined, 404);
+    });
     assert.equal(await state(), 'DELIVERED');
     assert.equal(await stock(), 6);
     await call(shop, path + '/receive', {}, 404);
@@ -211,6 +253,8 @@ test(
     await call(other, base + '/stock', { quantity: 1 }, 404, 'PATCH');
     await call(shop, base + '/stock', { quantity: 0 }, 200, 'PATCH');
     assert.equal(await stock(), 0);
+    assert.equal((await call(null, catalogue)).crates.length, 0);
+    await call(null, catalogue + publicCrate, undefined, 404);
     for (const amount of [180, 190]) {
       const price = await call(shop, base + '/prices', { amount });
       assert.equal(
@@ -223,13 +267,29 @@ test(
     await call(farmer, '/shipments/' + second.id + '/dispatch', {}, 200);
     await call(other, '/shipments/' + second.id + '/receive', {}, 200);
     await call(other, '/crates/' + sibling.id + '/prices', { amount: 220 });
+    const siblingDetail = await call(null, otherCatalogue + '/crates/' + sibling.crateCode);
+    assert.deepEqual(siblingDetail.sensors, []);
+    assert.deepEqual(siblingDetail.gps, []);
+    assert.deepEqual(
+      siblingDetail.prices.map((p) => Number(p.amount)),
+      [220],
+    );
+    await call(null, catalogue + '/crates/' + sibling.crateCode, undefined, 404);
     assert.equal((await db.chickenBatch.findUniqueOrThrow({ where: { id: batch.id } })).status, 'DELIVERED');
     const saved = (await call(farmer, '/batches')).find((row) => row.id === batch.id);
     assert.ok(saved.crates.every((c) => c.shipments[0].status === 'DELIVERED'));
-    // Exercise the admin route in this isolated Express process without creating a privileged account.
-    const admin = {
-      cookie: 'smarttrace_session=' + signToken({ id: randomUUID(), role: 'ADMIN', loginId: 'test-admin' }),
-    };
+    const record = await db.user.create({
+      data: {
+        loginId: randomUUID(),
+        email: randomUUID() + '@example.invalid',
+        passwordHash: 'disabled',
+        role: 'ADMIN',
+        name: 'QA admin',
+      },
+    });
+    accounts.push(record.id);
+    const admin = { id: record.id, cookie: 'smarttrace_session=' + signToken(record) };
+    await checkStageOne({ db, call, admin, shop, farmer, other, form, t });
     const { counts } = await call(admin, '/admin/summary');
     assert.equal(counts.Delivered, await db.shipment.count({ where: { status: 'DELIVERED' } }));
     assert.equal(
@@ -260,7 +320,7 @@ test(
     assert.equal(result.gps[1].latitude, '23.1234567');
     assert.doesNotMatch(
       JSON.stringify(result),
-      /email|phone|password|actorId|loginId|userId|farmerId|retailerId/i,
+      /deviceId|requestId|email|phone|password|actorId|loginId|userId|farmerId|retailerId/i,
     );
   },
 );

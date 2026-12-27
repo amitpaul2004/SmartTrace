@@ -1,6 +1,8 @@
+import { publicTrace } from './publicTrace.js';
+import { retailerCards } from './retailerCards.js';
 import { tracking, assigned } from './tracking.js';
 import { Router } from 'express';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { PriceStage, Prisma, ShipmentStatus, TagStatus, UserRole } from '@prisma/client';
 import { z } from 'zod';
@@ -15,6 +17,7 @@ import {
 
 export const router = Router();
 router.use(tracking);
+router.use(retailerCards);
 const asyncRoute = (fn: (req: any, res: any) => Promise<unknown>) => (req: any, res: any, next: any) =>
   Promise.resolve(fn(req, res)).catch(next);
 const parse = <T>(schema: z.ZodType<T>, body: unknown): T => schema.parse(body);
@@ -41,15 +44,26 @@ const registerSchema = z
     message: 'Passwords do not match',
   });
 const loginSchema = z.object({ identifier: z.string().trim().min(1), password: z.string().min(1).max(128) });
+const weight = z
+  .number()
+  .positive()
+  .max(999999999.999)
+  .refine((v) => new Prisma.Decimal(v).decimalPlaces() <= 3, 'Use up to three decimal places');
+const quantity = z.number().int().positive().max(2147483647);
+const code = (prefix: string) => prefix + '-' + randomBytes(6).toString('hex').toUpperCase();
 const batchSchema = z
   .object({
     batchCode: z.string().trim().min(3).max(60).optional(),
     origin: z.string().trim().min(2).max(180),
-    quantity: z.number().int().positive(),
-    totalWeightKg: z.number().positive(),
+    quantity,
+    totalWeightKg: weight,
+    crates: z
+      .array(z.object({ quantity, weightKg: weight }).strict())
+      .min(1)
+      .optional(),
     crateCode: z.string().trim().min(3).max(60).optional(),
-    crateQuantity: z.number().int().positive().optional(),
-    crateWeightKg: z.number().positive().optional(),
+    crateQuantity: quantity.optional(),
+    crateWeightKg: weight.optional(),
     farmerPurchasePrice: z.number().positive().optional(),
     retailerLoginId: z.string().trim().min(2),
     destination: z.string().trim().min(2).max(180),
@@ -67,8 +81,8 @@ const batchSchema = z
 const crateSchema = z.object({
   crateCode: z.string().trim().min(3).max(60),
   batchId: z.string().uuid(),
-  quantity: z.number().int().positive(),
-  weightKg: z.number().positive(),
+  quantity,
+  weightKg: weight,
 });
 const tagSchema = z.object({ uid: z.string().trim().min(3).max(128), crateId: z.string().uuid() });
 const dispatchSchema = z.object({
@@ -119,13 +133,7 @@ const authUser = {
     retailer: { select: { businessName: true, location: true } },
   },
 } as const;
-const traceParty = {
-  select: {
-    name: true,
-    farmer: { select: { farmName: true, location: true } },
-    retailer: { select: { businessName: true, location: true } },
-  },
-} as const;
+router.use('/public',publicTrace);
 
 router.get('/health', (_req, res) => res.json({ status: 'ok', service: 'smarttrace-api' }));
 
@@ -302,7 +310,18 @@ router.post(
   authorize(UserRole.FARMER),
   asyncRoute(async (req, res) => {
     const d = parse(batchSchema, req.body);
-    const farmer = await prisma.farmer.findUnique({ where: { userId: req.auth!.userId } });
+    if (d.crates && [d.nfcUid, d.crateCode, d.crateQuantity, d.crateWeightKg].some((x) => x !== undefined))
+      return res.status(400).json({ error: 'Use either crates or legacy crate fields' });
+    const allocations = d.crates ?? [
+      { quantity: d.crateQuantity ?? d.quantity, weightKg: d.crateWeightKg ?? d.totalWeightKg },
+    ];
+    const total = allocations.reduce((n, c) => n.plus(c.weightKg), new Prisma.Decimal(0));
+    if (allocations.reduce((n, c) => n + c.quantity, 0) > d.quantity || total.gt(d.totalWeightKg))
+      return res.status(400).json({ error: 'Crates exceed batch quantity or weight' });
+    const submissionKey = z.string().trim().min(1).max(128).optional().parse(req.header('Idempotency-Key'));
+    const farmerId = req.auth!.userId;
+    const submissionHash = createHash('sha256').update(JSON.stringify(d)).digest('hex');
+    const farmer = await prisma.farmer.findUnique({ where: { userId: farmerId } });
     if (!farmer) return res.status(409).json({ error: 'Farmer profile is missing' });
     if (!farmer.farmName.trim() || !farmer.location.trim())
       return res
@@ -313,10 +332,23 @@ router.post(
     });
     if (!retailer) return res.status(404).json({ error: 'Retailer account not found' });
     const batch = await prisma.$transaction(async (tx) => {
-      const uniqueCode = (prefix: string) => `${prefix}-${randomBytes(6).toString('hex').toUpperCase()}`;
+      // Serialize concurrent retries for this farmer, including older clients without keys.
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "User" WHERE id=${farmerId}::uuid FOR UPDATE`);
+      const duplicate = await tx.chickenBatch.findFirst({
+        where: {
+          farmerId,
+          ...(submissionKey
+            ? { submissionKey }
+            : { submissionHash, createdAt: { gte: new Date(Date.now() - 30000) } }),
+        },
+        select: { id: true },
+      });
+      if (duplicate) throw Object.assign(new Error('Batch submission already registered'), { status: 409 });
       const created = await tx.chickenBatch.create({
         data: {
-          batchCode: d.batchCode ?? uniqueCode('BAT'),
+          submissionKey,
+          submissionHash,
+          batchCode: d.batchCode ?? code('BAT'),
           farmerId: req.auth!.userId,
           origin: d.origin,
           quantity: d.quantity,
@@ -334,47 +366,38 @@ router.post(
             : {}),
         },
       });
-      const crate = await tx.crate.create({
-        data: {
-          crateCode: d.crateCode ?? uniqueCode('CRT'),
-          batchId: created.id,
-          quantity: d.crateQuantity ?? d.quantity,
-          weightKg: d.crateWeightKg ?? d.totalWeightKg,
-        },
+      const crates = await tx.crate.createManyAndReturn({
+        data: allocations.map((c) => ({ ...c, crateCode: d.crateCode ?? code('CRT'), batchId: created.id })),
       });
-      const shipment = await tx.shipment.create({
-        data: {
-          shipmentCode: uniqueCode('SHP'),
+      await tx.shipment.createMany({
+        data: crates.map((crate) => ({
+          shipmentCode: code('SHP'),
           batchId: created.id,
           crateId: crate.id,
-          farmerId: req.auth!.userId,
+          farmerId,
           retailerId: retailer.id,
           destination: d.destination,
           vehicle: d.vehicle,
+        })),
+      });
+      const crate = crates[0];
+      if (d.nfcUid)
+        await tx.nFCTag.create({
+          data: {
+            uid: normalizeUid(d.nfcUid),
+            crateId: crate.id,
+            batchId: created.id,
+            status: TagStatus.ASSIGNED,
+            assignedAt: new Date(),
+          },
+        });
+      return tx.chickenBatch.findUniqueOrThrow({
+        where: { id: created.id },
+        include: {
+          prices: true,
+          crates: { include: { nfcTag: true, shipments: { include: { retailer: publicUser } } } },
         },
       });
-      const tag = d.nfcUid
-        ? await tx.nFCTag.create({
-            data: {
-              uid: normalizeUid(d.nfcUid),
-              crateId: crate.id,
-              batchId: created.id,
-              status: TagStatus.ASSIGNED,
-              assignedAt: new Date(),
-            },
-          })
-        : null;
-      const retailerSummary = {
-        id: retailer.id,
-        loginId: retailer.loginId,
-        name: retailer.name,
-        retailer: await tx.retailer.findUnique({ where: { userId: retailer.id } }),
-      };
-      return {
-        ...created,
-        prices: await tx.priceHistory.findMany({ where: { batchId: created.id } }),
-        crates: [{ ...crate, nfcTag: tag, shipments: [{ ...shipment, retailer: retailerSummary }] }],
-      };
     });
     return res.status(201).json({ data: batch });
   }),
@@ -426,9 +449,21 @@ router.post(
   authorize(UserRole.FARMER),
   asyncRoute(async (req, res) => {
     const d = parse(crateSchema, req.body);
-    const b = await prisma.chickenBatch.findFirst({ where: { id: d.batchId, farmerId: req.auth!.userId } });
-    if (!b) return res.status(404).json({ error: 'Batch not found' });
-    const crate = await prisma.crate.create({ data: d });
+    const crate = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "ChickenBatch" WHERE id=${d.batchId}::uuid FOR UPDATE`);
+      const b = await tx.chickenBatch.findFirst({ where: { id: d.batchId, farmerId: req.auth!.userId } });
+      if (!b) throw Object.assign(new Error('Batch not found'), { status: 404 });
+      const { _sum } = await tx.crate.aggregate({
+        where: { batchId: b.id },
+        _sum: { quantity: true, weightKg: true },
+      });
+      if (
+        (_sum.quantity ?? 0) + d.quantity > b.quantity ||
+        new Prisma.Decimal(_sum.weightKg ?? 0).plus(d.weightKg).gt(b.totalWeightKg)
+      )
+        throw Object.assign(new Error('Crates exceed batch quantity or weight'), { status: 400 });
+      return tx.crate.create({ data: d });
+    });
     return res.status(201).json({ data: crate });
   }),
 );
@@ -484,7 +519,7 @@ router.post(
     if (!retailer) return res.status(404).json({ error: 'Retailer account not found' });
     const shipment = await prisma.shipment.create({
       data: {
-        shipmentCode: `SHP-${Date.now().toString(36).toUpperCase()}`,
+        shipmentCode: code('SHP'),
         batchId: crate.batchId,
         crateId: crate.id,
         farmerId: req.auth!.userId,
@@ -653,7 +688,7 @@ router.get(
           : {};
     return res.json({
       data: await prisma.nFCTag.findMany({
-        where,
+        where: { ...where, tagType: 'CRATE' },
         include: { crate: { include: { batch: true } }, scans: { orderBy: { scannedAt: 'desc' }, take: 20 } },
         orderBy: { registeredAt: 'desc' },
       }),
@@ -694,7 +729,7 @@ router.patch(
   authorize(UserRole.FARMER, UserRole.ADMIN),
   asyncRoute(async (req, res) => {
     const tag = await prisma.nFCTag.findUnique({
-      where: { uid: normalizeUid(req.params.uid) },
+      where: { uid: normalizeUid(req.params.uid), tagType: 'CRATE' },
       include: { crate: { include: { batch: true } } },
     });
     if (!tag) return res.status(404).json({ error: 'NFC tag not found' });
@@ -715,7 +750,7 @@ router.patch(
   asyncRoute(async (req, res) => {
     const d = parse(z.object({ uid: z.string().trim().min(3).max(128) }), req.body);
     const tag = await prisma.nFCTag.findUnique({
-      where: { uid: normalizeUid(req.params.uid) },
+      where: { uid: normalizeUid(req.params.uid), tagType: 'CRATE' },
       include: { crate: { include: { batch: true } } },
     });
     if (!tag) return res.status(404).json({ error: 'NFC tag not found' });
@@ -726,77 +761,6 @@ router.patch(
     });
   }),
 );
-router.get(
-  '/public/trace/:uid',
-  asyncRoute(async (req, res) => {
-    const tag = await prisma.nFCTag.findUnique({
-      where: { uid: normalizeUid(req.params.uid) },
-      include: {
-        crate: {
-          include: {
-            batch: { include: { farmer: traceParty } },
-            prices: { where: { stage: PriceStage.CUSTOMER_SELLING }, orderBy: { createdAt: 'asc' } },
-            shipments: { orderBy: { createdAt: 'desc' }, take: 1, include: { retailer: traceParty } },
-            readings: { orderBy: { recordedAt: 'desc' }, take: 500 },
-            locations: { orderBy: { recordedAt: 'desc' }, take: 500 },
-          },
-        },
-      },
-    });
-    if (!tag || tag.status !== TagStatus.ASSIGNED || !tag.crate)
-      return res.status(404).json({ error: 'Trace record not found' });
-    res.set('Cache-Control', 'no-store');
-    if (req.query.refresh !== '1')
-      await prisma.scanHistory.create({ data: { tagId: tag.id, crateId: tag.crate.id } });
-    const batch = tag.crate.batch;
-    const crate = tag.crate;
-    return res.json({
-      data: {
-        tag: { uid: tag.uid, registeredAt: tag.registeredAt },
-        crate: {
-          crateCode: crate.crateCode,
-          quantity: crate.quantity,
-          weightKg: crate.weightKg,
-          createdAt: crate.createdAt,
-        },
-        batch: {
-          batchCode: batch.batchCode,
-          origin: batch.origin,
-          quantity: batch.quantity,
-          totalWeightKg: batch.totalWeightKg,
-          status: crate.shipments[0]?.status ?? 'REGISTERED',
-          createdAt: batch.createdAt,
-        },
-        farmer: batch.farmer ? { farm: batch.farmer.farmer } : null,
-        shipments: crate.shipments.map((s) => ({
-          shipmentCode: s.shipmentCode,
-          destination: s.destination,
-          status: s.status,
-          dispatchedAt: s.dispatchedAt,
-          receivedAt: s.receivedAt,
-          retailer: s.retailer ? { business: s.retailer.retailer } : null,
-        })),
-        prices: crate.prices.map((p) => ({
-          stage: p.stage,
-          amount: p.amount,
-          currency: p.currency,
-          createdAt: p.createdAt,
-        })),
-        sensors: crate.readings
-          .reverse()
-          .map((r) => ({ temperature: r.temperature, humidity: r.humidity, recordedAt: r.recordedAt })),
-        gps: crate.locations.reverse().map((g) => ({
-          deviceId: g.deviceId,
-          manual: g.manual,
-          latitude: g.latitude,
-          longitude: g.longitude,
-          recordedAt: g.recordedAt,
-        })),
-      },
-    });
-  }),
-);
-
 router.post(
   '/iot/readings',
   asyncRoute(async (req, res) => {
