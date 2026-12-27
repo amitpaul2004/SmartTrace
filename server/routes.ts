@@ -1,5 +1,6 @@
+import { tracking, assigned } from './tracking.js';
 import { Router } from 'express';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { PriceStage, Prisma, ShipmentStatus, TagStatus, UserRole } from '@prisma/client';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import {
 } from './middleware/auth.js';
 
 export const router = Router();
+router.use(tracking);
 const asyncRoute = (fn: (req: any, res: any) => Promise<unknown>) => (req: any, res: any, next: any) =>
   Promise.resolve(fn(req, res)).catch(next);
 const parse = <T>(schema: z.ZodType<T>, body: unknown): T => schema.parse(body);
@@ -80,6 +82,7 @@ const priceSchema = z.object({
 });
 const ingestSchema = z
   .object({
+    requestId: z.string().uuid().optional(),
     deviceId: z.string().trim().min(2).max(100),
     crateId: z.string().uuid(),
     temperature: z.number().min(-60).max(120).optional(),
@@ -782,14 +785,13 @@ router.get(
         sensors: crate.readings
           .reverse()
           .map((r) => ({ temperature: r.temperature, humidity: r.humidity, recordedAt: r.recordedAt })),
-        gps: crate.locations
-          .reverse()
-          .map((g) => ({
-            deviceId: g.deviceId,
-            latitude: g.latitude,
-            longitude: g.longitude,
-            recordedAt: g.recordedAt,
-          })),
+        gps: crate.locations.reverse().map((g) => ({
+          deviceId: g.deviceId,
+          manual: g.manual,
+          latitude: g.latitude,
+          longitude: g.longitude,
+          recordedAt: g.recordedAt,
+        })),
       },
     });
   }),
@@ -798,25 +800,38 @@ router.get(
 router.post(
   '/iot/readings',
   asyncRoute(async (req, res) => {
-    const provided = req.header('x-device-token') ?? '';
-    const expected = process.env.IOT_INGEST_TOKEN ?? '';
-    if (
-      expected.length < 32 ||
-      expected.toLowerCase().includes('replace-with') ||
-      provided.length !== expected.length ||
-      !timingSafeEqual(
-        createHash('sha256').update(provided).digest(),
-        createHash('sha256').update(expected).digest(),
-      )
-    )
-      return res.status(401).json({ error: 'Device authentication failed' });
     const d = parse(ingestSchema, req.body);
+    if (!assigned(d, req.header('x-device-token'), !d.requestId))
+      return res.status(401).json({ error: 'Device authentication failed' });
+    if (d.requestId && d.latitude === undefined) return res.status(400).json({ error: 'GPS required' });
+    if (
+      d.latitude !== undefined &&
+      (!d.recordedAt ||
+        Date.now() - Date.parse(d.recordedAt) > 15000 ||
+        Date.parse(d.recordedAt) > Date.now() + 2000 ||
+        (d.latitude === 0 && d.longitude === 0))
+    )
+      return res.status(400).json({ error: 'Fresh GPS timestamp and valid fix required' });
     if ((d.latitude === undefined) !== (d.longitude === undefined))
       return res.status(400).json({ error: 'Latitude and longitude must be sent together' });
     const recordedAt = d.recordedAt ? new Date(d.recordedAt) : new Date();
     const result = await prisma.$transaction(async (tx) => {
       const crate = await tx.crate.findUnique({ where: { id: d.crateId } });
       if (!crate) throw Object.assign(new Error('Crate not found'), { status: 404 });
+      if (d.requestId) {
+        const claimed = await tx.tracking.updateMany({
+          where: {
+            crateId: d.crateId,
+            deviceId: d.deviceId,
+            requestId: d.requestId,
+            state: 'pending',
+            requested: { gt: new Date(Date.now() - 60000), lt: recordedAt },
+          },
+          data: { state: 'success' },
+        });
+        if (!claimed.count)
+          throw Object.assign(new Error('Expired, completed or mismatched request'), { status: 409 });
+      }
       const sensor =
         d.temperature !== undefined || d.humidity !== undefined
           ? await tx.sensorReading.create({
@@ -835,6 +850,8 @@ router.post(
               data: {
                 deviceId: d.deviceId,
                 crateId: d.crateId,
+                manual: !!d.requestId,
+                requestId: d.requestId,
                 latitude: d.latitude!,
                 longitude: d.longitude!,
                 recordedAt,
@@ -974,18 +991,16 @@ router.post(
             : {}),
       },
     });
-    return res
-      .status(201)
-      .json({
-        data: {
-          id: user.id,
-          email: user.email,
-          loginId: user.loginId,
-          name: user.name,
-          role: user.role,
-          active: user.active,
-        },
-      });
+    return res.status(201).json({
+      data: {
+        id: user.id,
+        email: user.email,
+        loginId: user.loginId,
+        name: user.name,
+        role: user.role,
+        active: user.active,
+      },
+    });
   }),
 );
 
@@ -994,7 +1009,7 @@ router.get(
   authenticate,
   authorize(UserRole.ADMIN),
   asyncRoute(async (_req, res) => {
-    const [farmers, retailers, batches, crates, transit, delivered, prices, tags, sensors, gps] =
+    const [farmers, retailers, batches, crates, transit, delivered, prices, tags, sensors, gps, polls] =
       await Promise.all([
         prisma.user.count({ where: { role: 'FARMER' } }),
         prisma.user.count({ where: { role: 'RETAILER' } }),
@@ -1006,8 +1021,10 @@ router.get(
         prisma.nFCTag.count({ where: { status: 'ASSIGNED', crateId: { not: null } } }),
         prisma.sensorReading.groupBy({ by: ['deviceId'], _max: { recordedAt: true } }),
         prisma.gPSLocation.groupBy({ by: ['deviceId'], _max: { recordedAt: true } }),
+        prisma.tracking.findMany({ select: { deviceId: true, seen: true } }),
       ]);
     const seen = new Map<string, number>();
+    for (const p of polls) seen.set(p.deviceId, +p.seen);
     for (const row of [...sensors, ...gps])
       seen.set(row.deviceId, Math.max(seen.get(row.deviceId) ?? 0, Number(row._max.recordedAt)));
     res.json({

@@ -1,3 +1,4 @@
+import { googleMapsUrl } from './maps';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RfidReader } from './RfidReader';
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom';
@@ -55,7 +56,7 @@ type Batch = Crate & {
   purchasePrice: number | null;
   prices: { value: number; at: string }[];
   readings: { time: string; temp: number | null; humidity: number | null }[];
-  gps?: { lat: number; lng: number; time: string }[];
+  gps?: { manual?: boolean; lat: number | string; lng: number | string; time: string }[];
   history: string[];
   nfcActive?: boolean;
   nfcScans?: { at: string; source: string }[];
@@ -1116,8 +1117,109 @@ function Inventory({
     </>
   );
 }
+function LocationHistory({ crate }: { crate: Batch }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.live>>>();
+  const [pending, setPending] = useState('');
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+  useEffect(() => {
+    let active = true,
+      timer: number;
+    async function refresh() {
+      try {
+        const next = await api.live(crate.id);
+        if (!active) return;
+        setData(next);
+        setError((old) => (old === 'Unable to refresh device status' ? '' : old));
+        if (pending && next.requestId !== pending) {
+          setPending('');
+          setError('Request expired');
+        }
+      } catch {
+        if (active) setError('Unable to refresh device status');
+      }
+      if (active) timer = window.setTimeout(refresh, pending && data?.state === 'pending' ? 2000 : 5000);
+    }
+    refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [crate.id, pending, data?.state]);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setTimeout(() => {
+      setPending('');
+      if (data?.state === 'pending' || pending !== data?.requestId)
+        setError('Request timed out');
+    }, 65000);
+    return () => window.clearTimeout(timer);
+  }, [pending, data?.state, data?.requestId]);
+  async function fetchFix() {
+    setSending(true);
+    setError('');
+    try {
+      setPending((await api.fetchFix(crate.id)).requestId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
+  const rows =
+    data?.locations.map((g) => ({
+      lat: g.latitude,
+      lng: g.longitude,
+      time: g.recordedAt,
+      manual: g.manual,
+    })) ?? [...(crate.gps ?? [])].reverse();
+  const latest = rows[0];
+  const waiting = sending || data?.state === 'pending' || (!!pending && pending !== data?.requestId);
+  const message =
+    waiting && data && !data.connected
+      ? 'Connection lost. Waiting for device...'
+      : waiting
+        ? 'Waiting for a fresh GPS fix...'
+        : pending && data?.state === 'success' && data.locations.some((g) => g.requestId === pending)
+          ? 'Live location received'
+          : data?.state === 'unavailable'
+            ? 'GPS unavailable'
+            : data?.state === 'timeout'
+              ? 'Request timed out'
+              : '';
+  return (
+    <div className="panel">
+      <div className="gps-head">
+        <h2>Location history</h2>
+        <button className="btn primary" disabled={waiting || !data?.connected} onClick={fetchFix}>
+          <Search size={16} />
+          Fetch live location
+        </button>
+      </div>
+      <div className="gps-status" role="status">
+        <b>{!data ? 'Checking device...' : data.connected ? 'Device online' : 'Device offline'}</b>
+        <span>Latest location | {latest ? latest.lat + ', ' + latest.lng : 'Unavailable'}</span>
+        <span>
+          Last successful GPS update | {latest ? new Date(latest.time).toLocaleString() : 'Unavailable'}
+        </span>
+        <span>
+          Next automatic update | {data?.nextAuto ? new Date(data.nextAuto).toLocaleString() : 'Unknown'}
+        </span>
+        <strong>{error || message}</strong>
+      </div>
+      {rows.map((g, i) => (
+        <div className="historyrow gps-row" key={i}>
+          <GpsLocation point={g} digits={4} />
+          <b>{new Date(g.time).toLocaleString()}</b>
+          <small>{g.manual ? 'Manual' : 'Automatic'}</small>
+        </div>
+      ))}
+      {!rows.length && <div className="empty">No GPS locations have been received for this crate.</div>}
+    </div>
+  );
+}
 function Monitoring({ batches }: { batches: Batch[] }) {
-  const tracked = batches.filter((b) => b.readings.length || b.gps?.length),
+  const tracked = batches,
     [id, setId] = useState(tracked[0]?.id || '');
   const c = tracked.find((b) => b.id === id) || tracked[0];
   if (!c)
@@ -1178,19 +1280,7 @@ function Monitoring({ batches }: { batches: Batch[] }) {
         <Graph title="Temperature · °C" data={readings.map((r) => ({ time: r.time, value: r.temp }))} />
         <Graph title="Humidity · %" data={readings.map((r) => ({ time: r.time, value: r.humidity }))} />
       </div>
-      <div className="panel">
-        <h2>Location history</h2>
-        {(c.gps ?? []).map((g, i) => (
-          <div className="historyrow" key={i}>
-            <span>
-              <MapPin /> {g.lat.toFixed(4)}, {g.lng.toFixed(4)}
-            </span>
-            <b>{new Date(g.time).toLocaleString()}</b>
-            <small>Recorded GPS coordinates</small>
-          </div>
-        ))}
-        {!c.gps?.length && <div className="empty">No GPS locations have been received for this crate.</div>}
-      </div>
+      <LocationHistory key={c.id} crate={c} />
     </>
   );
 }
@@ -1609,7 +1699,12 @@ function PublicTrace() {
         purchasePrice: null,
         prices,
         readings,
-        gps: gps.map((g: any) => ({ lat: Number(g.latitude), lng: Number(g.longitude), time: g.recordedAt })),
+        gps: gps.map((g: any) => ({
+          manual: g.manual,
+          lat: g.latitude,
+          lng: g.longitude,
+          time: g.recordedAt,
+        })),
         history: [
           'Batch registered - ' + new Date(b.createdAt).toLocaleDateString(),
           ...(s
@@ -1762,10 +1857,10 @@ function PublicTrace() {
             <h2>GPS records</h2>
             {(c.gps || []).map((r, i) => (
               <div className="historyrow" key={i}>
-                <span>
-                  <MapPin /> {r.lat.toFixed(5)}, {r.lng.toFixed(5)}
-                </span>
-                <small>{r.time}</small>
+                <GpsLocation point={r} digits={5} />
+                <small>
+                  {r.manual ? 'Manual' : 'Automatic'} | {r.time}
+                </small>
               </div>
             ))}
             {!c.gps?.length && <p>No GPS records received.</p>}
@@ -2411,3 +2506,30 @@ function BatchModal({
   );
 }
 export default App;
+
+function GpsLocation({
+  point,
+  digits,
+}: {
+  point: { lat: number | string; lng: number | string };
+  digits: number;
+}) {
+  const { lat, lng } = point;
+  const href = googleMapsUrl(lat, lng);
+  if (!href)
+    return (
+      <span>
+        <MapPin /> Invalid coordinates
+      </span>
+    );
+
+  const label = 'View location on Google Maps';
+  return (
+    <span className="gps-point">
+      <a href={href} target="_blank" rel="noopener noreferrer" title={label} className="maps-link">
+        View on Maps
+      </a>
+      {Number(lat).toFixed(digits)}, {Number(lng).toFixed(digits)}
+    </span>
+  );
+}

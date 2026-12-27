@@ -109,6 +109,7 @@ model Crate {
   nfcTag    NFCTag?
   shipments Shipment[]
   readings  SensorReading[]
+  tracking Tracking?
   locations GPSLocation[]
   stocks    Stock[]
   prices    PriceHistory[]
@@ -164,6 +165,8 @@ model SensorReading {
 }
 
 model GPSLocation {
+  manual Boolean @default(false)
+  requestId String? @unique @db.Uuid
   id         String   @id @default(uuid()) @db.Uuid
   deviceId   String
   crateId    String   @db.Uuid
@@ -215,4 +218,15 @@ model ScanHistory {
   crate     Crate?   @relation(fields: [crateId], references: [id], onDelete: SetNull)
 
   @@index([tagId, scannedAt])
+}
+
+model Tracking {
+  crateId String @id @db.Uuid
+  crate Crate @relation(fields: [crateId], references: [id], onDelete: Cascade)
+  deviceId String
+  seen DateTime
+  nextAuto DateTime?
+  requestId String? @db.Uuid
+  requested DateTime?
+  state String @default("idle")
 }

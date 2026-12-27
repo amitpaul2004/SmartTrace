@@ -53,7 +53,7 @@ The public projection omits account IDs, login IDs, email addresses, and all pas
 | GET | `/crates/:crateId/readings/latest` | Owning Farmer, assigned Retailer, Administrator | Read latest sensor sample |
 | GET | `/crates/:crateId/location/latest` | Owning Farmer, assigned Retailer, Administrator | Read latest GPS fix |
 
-Send `X-Device-Token: $IOT_INGEST_TOKEN` for ingestion and a JSON body such as:
+See [live tracking](GPS.md) for assignment, polling, status and freshness requirements. Send `X-Device-Token` with the assigned device secret for ingestion and a JSON body such as:
 
 ```json
 {
@@ -67,7 +67,7 @@ Send `X-Device-Token: $IOT_INGEST_TOKEN` for ingestion and a JSON body such as:
 }
 ```
 
-At least a sensor value or a complete latitude/longitude pair is required. The shared ingest token is an initial integration credential; provision a unique credential per device before production deployment.
+At least a sensor value or a complete latitude/longitude pair is required. Replace the illustrated timestamp with the actual fresh GPS fix time. Legacy ingestion is restricted to unassigned crates and devices.
 
 ## Errors
 

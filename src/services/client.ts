@@ -47,6 +47,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  live: (code: string) =>
+    request<{
+      connected: boolean;
+      state?: string;
+      requestId?: string;
+      nextAuto?: string;
+      locations: {
+        latitude: string;
+        longitude: string;
+        manual: boolean;
+        recordedAt: string;
+        requestId?: string;
+      }[];
+    }>('/crates/' + encodeURIComponent(code) + '/live'),
+  fetchFix: (code: string) =>
+    request<{ requestId: string }>('/crates/' + encodeURIComponent(code) + '/live', { method: 'POST' }),
   async login(identifier: string, password: string) {
     const result = await request<Session>('/auth/login', {
       method: 'POST',
@@ -153,7 +169,12 @@ export interface DbCrate {
   nfcTag?: DbTag | null;
   shipments?: DbShipment[];
   readings?: { temperature: number | null; humidity: number | null; recordedAt: string }[];
-  locations?: { latitude: number | string; longitude: number | string; recordedAt: string }[];
+  locations?: {
+    manual?: boolean;
+    latitude: number | string;
+    longitude: number | string;
+    recordedAt: string;
+  }[];
   stocks?: { quantity: number }[];
 }
 export interface DbTag {
@@ -235,18 +256,16 @@ export function toFrontendBatch(batch: DbBatch, crate: DbCrate) {
       : null,
     prices: priceRecords,
     nfcScans: crate.nfcTag?.scans?.map((x) => ({ at: x.scannedAt, source: x.source })) ?? [],
-    readings: [...(crate.readings ?? [])]
-      .reverse()
-      .map((x, i) => ({
-        time: new Date(x.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        temp: x.temperature == null ? null : Number(x.temperature),
-        humidity: x.humidity == null ? null : Number(x.humidity),
-      })),
+    readings: [...(crate.readings ?? [])].reverse().map((x, i) => ({
+      time: new Date(x.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      temp: x.temperature == null ? null : Number(x.temperature),
+      humidity: x.humidity == null ? null : Number(x.humidity),
+    })),
     history: [
       `Batch ${batch.status.toLowerCase().replaceAll('_', ' ')}`,
       ...(shipment ? [`Shipment ${shipment.status.toLowerCase().replaceAll('_', ' ')}`] : []),
     ],
-    gps: locations.map((g) => ({ lat: Number(g.latitude), lng: Number(g.longitude), time: g.recordedAt })),
+    gps: locations.map((g) => ({ manual: g.manual, lat: g.latitude, lng: g.longitude, time: g.recordedAt })),
     backendId: crate.id,
     backendBatchId: batch.id,
     shipmentCode: shipment?.shipmentCode,

@@ -1,0 +1,8 @@
+ALTER TABLE "GPSLocation" ADD COLUMN "manual" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN "requestId" UUID;
+CREATE UNIQUE INDEX "GPSLocation_requestId_key" ON "GPSLocation"("requestId");
+CREATE TABLE "Tracking" (
+ "crateId" UUID PRIMARY KEY REFERENCES "Crate"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+ "deviceId" TEXT NOT NULL, "seen" TIMESTAMP(3) NOT NULL, "nextAuto" TIMESTAMP(3),
+ "requestId" UUID, "requested" TIMESTAMP(3), "state" TEXT NOT NULL DEFAULT 'idle'
+);
+ALTER TABLE "Tracking" ENABLE ROW LEVEL SECURITY;

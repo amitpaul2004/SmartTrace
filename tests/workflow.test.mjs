@@ -96,6 +96,75 @@ test(
     const batch = await call(farmer, '/batches', form);
     const crate = batch.crates[0],
       shipment = crate.shipments[0];
+    const live = '/crates/' + crate.crateCode + '/live';
+    const device = { crateId: crate.id, deviceId: 'qa-node' };
+    const token = randomUUID();
+    process.env.IOT_DEVICES = JSON.stringify([{ ...device, token }]);
+    async function send(path, body, status = 200, key = token) {
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/iot/' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-token': key },
+        body: JSON.stringify({ ...device, ...body }),
+      });
+      const json = await response.json();
+      assert.equal(response.status, status, JSON.stringify(json));
+      return json;
+    }
+    await call(null, live, {}, 401);
+    await call(other, live, {}, 404);
+    await call(farmer, live, {}, 503);
+    const poll = { nextInMs: 900000 };
+    await send('poll', poll, 401, 'wrong');
+    await send('poll', { ...poll, deviceId: 'other' }, 401);
+    assert.equal((await send('poll', poll)).requestId, null);
+    const fix = { latitude: 23.1234567, longitude: 88.1234567, recordedAt: new Date().toISOString() };
+    for (const bad of [
+      { latitude: 91 },
+      { longitude: undefined },
+      { recordedAt: undefined },
+      { recordedAt: new Date(0).toISOString() },
+      { latitude: 0, longitude: 0 },
+    ])
+      await send('readings', { ...fix, ...bad }, 400);
+    const auto = await send('readings', { ...fix, temperature: 24, humidity: 70 }, 201);
+    assert.equal(auto.data.gps.manual, false);
+    assert.equal(Number(auto.data.sensor.humidity), 70);
+    const results = await Promise.all(
+      [farmer, shop].map(
+        async (user) =>
+          (
+            await fetch('http://127.0.0.1:' + server.address().port + '/api' + live, {
+              method: 'POST',
+              headers: { cookie: user.cookie },
+            })
+          ).status,
+      ),
+    );
+    assert.deepEqual(results.sort(), [202, 429]);
+    const { requestId } = await send('poll', poll);
+    assert.ok(requestId);
+    await send('readings', { ...fix, requestId }, 409);
+    const fresh = { ...fix, requestId, recordedAt: new Date().toISOString() };
+    await send('readings', fresh, 201);
+    await send('readings', fresh, 409);
+    const status = await call(shop, live);
+    assert.equal(status.state, 'success');
+    assert.equal(status.locations.length, 2);
+    assert.equal(status.locations[0].manual, true);
+    assert.equal(status.locations[0].requestId, requestId);
+    assert.equal((await send('poll', poll)).requestId, null);
+    const expire = () =>
+      db.tracking.update({
+        where: { crateId: crate.id },
+        data: { requested: new Date(0), state: 'pending' },
+      });
+    await expire();
+    assert.equal((await call(shop, live)).state, 'timeout');
+    const again = await call(shop, live, {}, 202);
+    await send('poll', { ...poll, unavailable: again.requestId });
+    assert.equal((await call(shop, live)).state, 'unavailable');
+    await db.tracking.update({ where: { crateId: crate.id }, data: { seen: new Date(0) } });
+    assert.equal((await call(shop, live)).connected, false);
     console.log(batch.batchCode, crate.crateCode, shipment.shipmentCode, uid);
     const state = async () => (await db.shipment.findUniqueOrThrow({ where: { id: shipment.id } })).status;
     const stock = async () =>
@@ -183,8 +252,12 @@ test(
       (await call(null, trace + 'B')).prices.map((p) => Number(p.amount)),
       [220],
     );
-    assert.deepEqual(result.sensors, []);
-    assert.deepEqual(result.gps, []);
+    assert.equal(Number(result.sensors[0].temperature), 24);
+    assert.deepEqual(
+      result.gps.map((g) => g.manual),
+      [false, true],
+    );
+    assert.equal(result.gps[1].latitude, '23.1234567');
     assert.doesNotMatch(
       JSON.stringify(result),
       /email|phone|password|actorId|loginId|userId|farmerId|retailerId/i,
