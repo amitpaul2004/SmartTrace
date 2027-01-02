@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { Plus, Radio, Store, Trash2 } from 'lucide-react';
 import { api, type RetailerChoice, type ApiError, type Registration } from './services/client';
 import { RfidReader } from './RfidReader';
+import { Scale, captureCrate } from './scale';
 import { Dialog, RetailerDetails } from './RetailerCards';
 
 function newCrate(id: number) {
@@ -33,6 +34,14 @@ export function BatchModal({
   const [destination, setDestination] = useState('');
   const [price, setPrice] = useState('');
   const [crates, setCrates] = useState([newCrate(1)]);
+  const [scale] = useState(() => new Scale());
+  const [reserve, setReserve] = useState('');
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => refresh((n) => n + 1), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const reading = scale.view(reserve);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const next = useRef(2),
@@ -166,9 +175,15 @@ export function BatchModal({
                 </button>
               ))}
             </div>
+            <RfidReader
+              scale={scale}
+              onScan={(uid) => {
+                if (mode === 'scan') void scan(uid);
+              }}
+              onDisconnect={mode === 'scan' ? resetSelection : undefined}
+            />
             {mode === 'scan' ? (
               <div className="scan-box">
-                <RfidReader onScan={scan} onDisconnect={resetSelection} />
                 <span role="status">{scanStatus}</span>
               </div>
             ) : (
@@ -235,6 +250,38 @@ export function BatchModal({
             </label>
           </div>
           <div>
+            <div className="station-scale">
+              <strong>{reading.kg ?? '—'} kg</strong>
+              <button
+                type="button"
+                className="btn"
+                disabled={!reading.canTare}
+                onClick={() => void scale.tare()}
+              >
+                Tare / Zero
+              </button>
+              <span role="status">
+                {reading.confirmed && 'Tare confirmed · '}
+                {reading.status}
+              </span>
+              <label>
+                Platform + empty container (kg)
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Enter combined weight"
+                  value={reserve}
+                  onChange={(e) => setReserve(e.target.value)}
+                />
+              </label>
+              <small>
+                {reading.maximum
+                  ? 'Maximum net load ' + reading.maximum + ' kg'
+                  : 'For capture, enter an allowance above 0 and below 10 kg.'}{' '}
+                Tare with the empty container. Prototype scale · verify calibration. You can also type each
+                weight.
+              </small>
+            </div>
             <div className="crate-heading">
               <h3>Crates</h3>
               <button
@@ -282,6 +329,18 @@ export function BatchModal({
                   onClick={() => setCrates(crates.filter((x) => x.id !== c.id))}
                 >
                   <Trash2 />
+                </button>
+                <button
+                  type="button"
+                  className="btn capture-weight"
+                  disabled={!reading.capture}
+                  aria-label={'Capture Weight for Crate ' + (i + 1)}
+                  onClick={() => {
+                    const weight = scale.view(reserve).capture;
+                    setCrates((rows) => captureCrate(rows, c.id, weight));
+                  }}
+                >
+                  Capture Weight
                 </button>
               </div>
             ))}

@@ -7,7 +7,10 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 
-assert.match(process.env.DATABASE_URL ?? '', /^postgresql:\/\/postgres@127\.0\.0\.1:55439\/stage2_ui\d*$/);
+assert.match(
+  process.env.DATABASE_URL ?? '',
+  /^postgresql:\/\/postgres@127\.0\.0\.1:(55439|55448)\/stage2_ui\d*$/,
+);
 process.env.DIRECT_URL = process.env.DATABASE_URL;
 process.env.JWT_SECRET = randomBytes(32).toString('hex');
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
@@ -17,7 +20,8 @@ const { prisma: db } = await import('../dist-server/server/db.js');
 const { signToken } = await import('../dist-server/server/middleware/auth.js');
 // Scope assertions to this run so a populated QA database can be reused without resets.
 const populated = (await db.user.count()) > 0;
-const dir = populated ? 'dist-server/stage2-screenshots' : 'docs/stage2-screenshots';
+const dir =
+  populated || process.env.STATION_QA ? 'dist-server/stage2-screenshots' : 'docs/stage2-screenshots';
 mkdirSync(dir, { recursive: true });
 const app = express()
   .use(express.json())
@@ -107,6 +111,14 @@ try {
             port.close = async () => {};
             port.readable = new ReadableStream({
               start(controller) {
+                window.weigh = (kg) =>
+                  controller.enqueue(new TextEncoder().encode('WEIGHT_KG: ' + kg + '\n'));
+                port.writable = new WritableStream({
+                  write(bytes) {
+                    if (new TextDecoder().decode(bytes) === 'T')
+                      controller.enqueue(new TextEncoder().encode('TARE_OK\n'));
+                  },
+                });
                 window.scanCard = (id) =>
                   controller.enqueue(new TextEncoder().encode('RFID UID: ' + id + '\r\n'));
                 window.disconnect = () => port.dispatchEvent(new Event('disconnect'));
@@ -123,7 +135,7 @@ try {
   const button = (s) => page.getByRole('button', { name: s, exact: true }).first();
   const scan = (id) => page.evaluate((x) => window.scanCard(x), id);
   async function connect() {
-    await button('Connect RFID Reader').click();
+    await page.getByRole('button', { name: /^Connect (RFID Reader|Registration Station)$/ }).click();
     await text('Reader connected. Scan a tag.').waitFor();
   }
   async function shot(name, width = 1366) {
@@ -207,6 +219,18 @@ try {
   await button('Add Another Crate').click();
   await button('Add Another Crate').click();
   await button('Remove Crate 2').click();
+  await page.getByLabel(/Platform \+/).fill('1');
+  await button('Tare / Zero').click();
+  await page.getByText(/Tare confirmed/).waitFor();
+  for (const n of [1, 2]) {
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate((value) => window.weigh(value), n);
+      await page.waitForTimeout(850);
+    }
+    await button('Capture Weight for Crate ' + n).click();
+  }
+  assert.equal(await page.getByLabel('Crate 1 weight').inputValue(), '1.000');
+  assert.equal(await page.getByLabel('Crate 2 weight').inputValue(), '2.000');
   for (const [n, q, w] of [
     [1, 15, 31.125],
     [2, 22, 44.2],

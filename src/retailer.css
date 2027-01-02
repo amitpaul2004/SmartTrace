@@ -332,3 +332,21 @@ body:has(.stage-dialog[open]) {
 }
 
 .public-url>button{margin-top:8px}.retailer-qr{display:grid;justify-items:start;gap:8px;margin-top:10px}.retailer-qr svg{max-width:100%;height:auto}
+
+.station-scale {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.station-scale strong {
+  font: 700 24px/1.5 monospace;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.station-scale > :nth-child(n+3) { grid-column: 1 / -1; }
+.station-scale span { font-size: 13px; }
+.crate-line .capture-weight { grid-column: 2 / -1; font-size: 12px; }

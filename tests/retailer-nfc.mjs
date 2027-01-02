@@ -103,6 +103,22 @@ export async function checkStageOne({ db, call, admin, shop, farmer, other, form
       }),
       { code: 'P2002' },
     );
+    for (const row of batch.crates) {
+      const expected = multi.crates.find((c) => c.quantity === row.quantity).weightKg;
+      assert.equal(Number(row.weightKg), expected);
+      const path = '/shipments/' + row.shipments[0].id;
+      await call(farmer, path + '/dispatch', {}, 200);
+      await call(shop, path + '/receive', {}, 200);
+      const stock = await db.stock.findFirstOrThrow({ where: { crateId: row.id }, include: { crate: true } });
+      assert.equal(Number(stock.crate.weightKg), expected);
+    }
+    const catalogue = await call(null, '/public/retailers/' + (await mine()).publicToken + '?refresh=1');
+    for (const row of batch.crates) {
+      assert.equal(
+        Number(catalogue.crates.find((c) => c.crateCode === row.crateCode).weightKg),
+        Number(row.weightKg),
+      );
+    }
   });
   await t.test('Database rejects mixed ownership and concurrent card registrations', async () => {
     await assert.rejects(

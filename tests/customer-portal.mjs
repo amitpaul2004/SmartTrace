@@ -15,7 +15,7 @@ export async function checkPortal({
   scan,
   uid,
 }) {
-  assert.match(process.env.DATABASE_URL, /^postgresql:\/\/postgres@127\.0\.0\.1:55439\/stage2_ui\d*$/);
+  assert.match(process.env.DATABASE_URL, /^postgresql:\/\/postgres@127\.0\.0\.1:(55439|55448)\/stage2_ui\d*$/);
   const dir = process.env.PORTAL_SCREENSHOTS || 'dist-server/stage3-screenshots';
   mkdirSync(dir, { recursive: true });
   const legacy = uid();

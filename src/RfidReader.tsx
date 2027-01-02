@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { readTags, type SerialApi } from './rfid';
+import type { Scale } from './scale';
 
 export function RfidReader({
   onScan,
   onDisconnect,
+  scale,
 }: {
   onScan: (uid: string) => void;
   onDisconnect?: () => void;
+  scale?: Scale;
 }) {
   const callbacks = useRef({ onScan, onDisconnect });
   useEffect(() => {
@@ -57,6 +60,7 @@ export function RfidReader({
           callbacks.current.onDisconnect?.();
           setStatus('Invalid card data. Scan again.');
         },
+        scale,
       );
     } catch (error) {
       if (!opened) {
@@ -91,7 +95,13 @@ export function RfidReader({
             : connect
         }
       >
-        {connected ? 'Disconnect Reader' : 'Connect RFID Reader'}
+        {scale
+          ? connected
+            ? 'Disconnect Station'
+            : 'Connect Registration Station'
+          : connected
+            ? 'Disconnect Reader'
+            : 'Connect RFID Reader'}
       </button>
       <p role="status" className="subtle">
         {serial ? status : 'Web Serial unavailable. Use desktop Chrome or Edge over HTTPS or localhost.'}

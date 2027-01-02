@@ -1,4 +1,7 @@
+import type { Scale } from './scale';
+
 interface ReaderPort extends EventTarget {
+  writable?: WritableStream<Uint8Array> | null;
   open(options: { baudRate: number }): Promise<void>;
   readable: ReadableStream<Uint8Array> | null;
   close(): Promise<void>;
@@ -14,14 +17,17 @@ export async function readTags(
   connected: () => void,
   onScan: (uid: string) => void,
   onInvalid?: () => void,
+  scale?: Scale,
 ) {
   const port = await serial.requestPort();
   if (signal.aborted) return;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
   let opened = false;
   let stopped = false;
   const stop = () => {
     stopped = true;
+    scale?.connect();
     void reader?.cancel().catch(() => {});
   };
   signal.addEventListener('abort', stop);
@@ -32,6 +38,16 @@ export async function readTags(
     if (stopped) return;
     if (!port.readable) throw new Error('No serial input');
     reader = port.readable.getReader();
+    scale?.connect(async () => {
+      if (stopped || !port.writable) throw new Error('Station unavailable');
+      writer = port.writable.getWriter();
+      try {
+        await writer.write(new TextEncoder().encode('T'));
+      } finally {
+        writer.releaseLock();
+        writer = undefined;
+      }
+    });
     connected();
     const decoder = new TextDecoder();
     let line = '';
@@ -43,18 +59,22 @@ export async function readTags(
           const match = /^RFID UID:\s*([\da-fA-F]{8}(?:[\da-fA-F]{6}){0,2})\s*$/.exec(line);
           if (match) onScan(match[1].toUpperCase());
           else if (line.startsWith('RFID UID:')) onInvalid?.();
+          else scale?.line(line);
           line = '';
         } else if (line.length < 128) {
           line += char;
         } else {
-          line = '!'; // Discard oversized diagnostics through the next newline.
+          line = line.startsWith('WEIGHT_KG') ? 'WEIGHT_KG!' : '!';
         }
       }
     }
   } finally {
+    stopped = true;
+    scale?.connect();
     signal.removeEventListener('abort', stop);
     port.removeEventListener('disconnect', stop);
     reader?.releaseLock();
+    if (writer) await writer.abort().catch(() => {});
     if (opened) await port.close();
   }
 }
